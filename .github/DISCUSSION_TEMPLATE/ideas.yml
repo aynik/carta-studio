@@ -1,0 +1,19 @@
+title: ""
+body:
+  - type: markdown
+    attributes:
+      value: got an idea for carta studio? drop it below
+  - type: textarea
+    id: idea
+    attributes:
+      label: what would you like to see?
+      placeholder: describe the feature or workflow you have in mind
+    validations:
+      required: true
+  - type: textarea
+    id: context
+    attributes:
+      label: extra context (optional)
+      placeholder: md/hi-md unit, os, screenshots, or anything else helpful
+    validations:
+      required: false
