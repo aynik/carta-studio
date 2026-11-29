@@ -1322,7 +1322,7 @@ int main() {
                         "15 expected 1 loaded Hi-MD track and region");
 
                 // Split BEFORE downloading audio: recordHiMdDisc must reject unloaded placeholder.
-                const auto& r15 = sess15.mdDisc.loadedDisc.regions[0];
+                const auto r15 = sess15.mdDisc.loadedDisc.regions[0];
                 const std::int64_t rLen = r15.timelineEndSample - r15.timelineStartSample;
                 const std::int64_t split1 = r15.timelineStartSample + rLen / 3;
                 const std::int64_t split2 = r15.timelineStartSample + (2 * rLen) / 3;
