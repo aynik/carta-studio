@@ -1659,6 +1659,22 @@ std::string extractExpectedHiMdDiscId(const MdDisc& disc) {
                : disc.loadedDisc.baselineSector0Hash.substr(0, colonPos);
 }
 
+int extractExpectedHiMdDatanum(const MdDisc& disc) {
+    if (!disc.loadedDisc.active || disc.loadedDisc.baselineSector0Hash.empty()) {
+        return -1;
+    }
+    const auto colonPos = disc.loadedDisc.baselineSector0Hash.find(':');
+    if (colonPos == std::string::npos || colonPos + 1u >= disc.loadedDisc.baselineSector0Hash.size()) {
+        return -1;
+    }
+    const std::string suffix = disc.loadedDisc.baselineSector0Hash.substr(colonPos + 1u);
+    try {
+        return std::stoi(suffix);
+    } catch (...) {
+        return -1;
+    }
+}
+
 bool trackIntersectsUnloadedPlaceholder(const Session& session, const MdTrack& track) {
     for (const auto& part : track.parts) {
         if (part.endSample <= part.startSample) {
@@ -2271,6 +2287,13 @@ bool recordHiMdDisc(const Session& session, const MdDisc& disc, const std::strin
         error = "Inserted Hi-MD disc ID does not match the loaded disc in this project.";
         return false;
     }
+    const int expectedDatanum = extractExpectedHiMdDatanum(disc);
+    if (expectedDatanum >= 0 && status.datanum >= 0 && status.datanum != expectedDatanum) {
+        error = "Inserted Hi-MD disc changed on hardware since Load Disc (index generation " +
+                std::to_string(expectedDatanum) + " -> " + std::to_string(status.datanum) +
+                "); click Load Disc again before writing.";
+        return false;
+    }
 
     const auto preflight = preflightHiMdRecording(disc, &status);
     if (!preflight.valid) {
@@ -2775,6 +2798,13 @@ bool writeHiMdIndex(const MdDisc& disc, const std::string& deviceId, bool confir
         error = "Inserted Hi-MD disc ID does not match the loaded disc in this project.";
         return false;
     }
+    const int expectedDatanum = extractExpectedHiMdDatanum(disc);
+    if (expectedDatanum >= 0 && status.datanum >= 0 && status.datanum != expectedDatanum) {
+        error = "Inserted Hi-MD disc changed on hardware since Load Disc (index generation " +
+                std::to_string(expectedDatanum) + " -> " + std::to_string(status.datanum) +
+                "); click Load Disc again before writing.";
+        return false;
+    }
 
     std::vector<HiMdBatchSlotMetaItem> slotMetaItems;
     slotMetaItems.reserve(keptSlotMetaMap.size());
@@ -3241,6 +3271,82 @@ bool loadHiMdDiscIntoSession(const std::string& deviceId, MdDisc& outDisc,
         *outStatus = std::move(status);
     }
     error.clear();
+    return true;
+}
+
+bool syncHiMdLoadedDiscAfterCommit(Session& session, const HiMdDeviceStatus& committedStatus) {
+    auto& disc = session.mdDisc;
+    if (committedStatus.tracks.size() != disc.tracks.size()) {
+        return false;
+    }
+
+    const auto oldRegions = disc.loadedDisc.regions;
+
+    disc.loadedDisc.active = true;
+    if (!committedStatus.deviceId.empty()) {
+        disc.loadedDisc.sourceDeviceId = committedStatus.deviceId;
+    }
+    disc.loadedDisc.baselineSector0Hash =
+        committedStatus.discId + ":" + std::to_string(committedStatus.datanum);
+
+    std::vector<MdOnDiscRegion> newRegions;
+    newRegions.reserve(disc.tracks.size());
+    std::set<int> seenSlots;
+
+    for (std::size_t i = 0; i < disc.tracks.size(); ++i) {
+        const auto& trk = disc.tracks[i];
+        const auto& devTrk = committedStatus.tracks[i];
+        if (devTrk.slot <= 0 || trk.parts.size() != 1u) {
+            continue;
+        }
+        if (!seenSlots.insert(devTrk.slot).second) {
+            continue;
+        }
+        const auto& part = trk.parts.front();
+        if (part.endSample <= part.startSample) {
+            continue;
+        }
+
+        MdOnDiscRegion reg;
+        reg.id = makeMdTrackId();
+        reg.codec = effectiveTrackCodec(disc, trk);
+        reg.timelineStartSample = part.startSample;
+        reg.timelineEndSample = part.endSample;
+        reg.hiMdSlot = devTrk.slot;
+        reg.audioDownloaded = true;
+
+        // Reuse the existing region ID when the exact timeline span is unchanged so any
+        // untouched placeholder clip continues pointing to the same region ID.
+        for (const auto& oldReg : oldRegions) {
+            if (oldReg.timelineStartSample == part.startSample &&
+                oldReg.timelineEndSample == part.endSample) {
+                reg.id = oldReg.id;
+                reg.audioDownloaded = oldReg.audioDownloaded;
+                break;
+            }
+        }
+        // Check if any placeholder clip intersects this region.
+        for (auto& stTrack : session.tracks) {
+            for (auto& clip : stTrack.clips) {
+                if (!clip.audio || !clip.audio->onDiscPlaceholder) {
+                    continue;
+                }
+                const std::int64_t c0 =
+                    std::llround(clip.start * static_cast<double>(kMdSampleRate));
+                const std::int64_t c1 = std::llround((clip.start + clip.duration) *
+                                                     static_cast<double>(kMdSampleRate));
+                if (c0 < reg.timelineEndSample && c1 > reg.timelineStartSample) {
+                    reg.audioDownloaded = false;
+                    if (c0 == reg.timelineStartSample && c1 == reg.timelineEndSample) {
+                        clip.onDiscRegionId = reg.id;
+                    }
+                }
+            }
+        }
+        newRegions.push_back(std::move(reg));
+    }
+
+    disc.loadedDisc.regions = std::move(newRegions);
     return true;
 }
 

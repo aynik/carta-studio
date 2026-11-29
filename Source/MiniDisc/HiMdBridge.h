@@ -248,6 +248,13 @@ bool isHiMdTrackInPlaceSlice(const MdDisc& disc, const MdTrack& track, int* outS
 bool loadHiMdDiscIntoSession(const std::string& deviceId, MdDisc& outDisc,
                              HiMdDeviceStatus* outStatus, std::string& error);
 
+/**
+ * Updates `session.mdDisc.loadedDisc` (baseline `discId:datanum` and per-track `hiMdSlot` regions)
+ * to reflect `committedStatus` after a successful `recordHiMdDisc` or `writeHiMdIndex` commit, so
+ * subsequent edits in the same session slice/preserve the new on-disc slots instead of stale ones.
+ */
+bool syncHiMdLoadedDiscAfterCommit(Session& session, const HiMdDeviceStatus& committedStatus);
+
 /** Runs the out-of-process `carta-himd selftest-stack` stress check (6 MiB on 544 KB stack). */
 bool runHiMdHelperStackSelftest(std::string& error);
 

@@ -2223,13 +2223,17 @@ void Studio::pollHiMdJobProgress() {
         bool alertIsWarning = false;
         std::optional<carta::HiMdDeviceStatus> afterStatus;
         std::optional<carta::MdDisc> pendingLoadedDisc;
+        std::string lastOp;
+        bool lastOk = false;
         bool pendingNeedsElev = false;
         {
             std::lock_guard<std::mutex> lk(hiMdMutex);
             uiStatus = hiMdPendingUiStatus;
             alertTitle = hiMdPendingAlertTitle;
             alertBody = hiMdPendingAlertBody;
-            alertIsWarning = !hiMdLastOk;
+            lastOp = hiMdLastOp;
+            lastOk = hiMdLastOk;
+            alertIsWarning = !lastOk;
             afterStatus = std::move(hiMdPendingStatus);
             hiMdPendingStatus.reset();
             pendingLoadedDisc = std::move(hiMdPendingLoadedDisc);
@@ -2237,7 +2241,7 @@ void Studio::pollHiMdJobProgress() {
             pendingNeedsElev = hiMdPendingNeedsElevation;
             hiMdPendingNeedsElevation = false;
         }
-        hiMdNeedsElevation = !hiMdLastOk && pendingNeedsElev;
+        hiMdNeedsElevation = !lastOk && pendingNeedsElev;
         if (afterStatus.has_value()) {
             cachedHiMdStatus = afterStatus;
         }
@@ -2246,6 +2250,10 @@ void Studio::pollHiMdJobProgress() {
             if (!applyLoadedMiniDisc(*pendingLoadedDisc, applyErr)) {
                 uiStatus = applyErr;
             }
+        } else if (lastOk && afterStatus.has_value() &&
+                   (lastOp == "record" || lastOp == "write-index")) {
+            const juce::ScopedLock guard(lock);
+            carta::syncHiMdLoadedDiscAfterCommit(session, *afterStatus);
         }
         if (uiStatus.isNotEmpty()) {
             status.setText(uiStatus, juce::dontSendNotification);

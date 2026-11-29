@@ -1424,6 +1424,81 @@ int main() {
                 }
                 REQUIRE(sumSlicedRawBytes15 == origRawBytes15,
                         "15 sliced tracks raw byte sum must equal original track (no overlap/gap)");
+
+                // Issue #3 regression test:
+                // 1) A second write using a stale (unsynced) loadedDisc baseline must be rejected
+                //    by the datanum staleness guard rather than freeing slots / corrupting tracks.
+                {
+                    carta::HiMdRecordResult staleRec{};
+                    std::string staleErr;
+                    REQUIRE(!carta::writeHiMdIndex(sess15.mdDisc, "mock:mz-rh1", true, staleRec,
+                                                   staleErr) &&
+                                staleErr.find("index generation") != std::string::npos,
+                            "15 stale writeHiMdIndex must fail with index generation mismatch, got: " +
+                                staleErr);
+                }
+
+                // 2) After syncing loadedDisc from the post-commit probe (as Studio does), making
+                //    another split on Track B in the same session and writing a second time must
+                //    preserve all 4 tracks losslessly with 0 audio blocks written!
+                REQUIRE(carta::syncHiMdLoadedDiscAfterCommit(sess15, after15) &&
+                            sess15.mdDisc.loadedDisc.regions.size() == 3u,
+                        "15 syncHiMdLoadedDiscAfterCommit must refresh 3 regions with new slots");
+                const auto& tbPart = sess15.mdDisc.tracks[1].parts.front();
+                const std::int64_t splitB =
+                    tbPart.startSample + (tbPart.endSample - tbPart.startSample) / 2;
+                REQUIRE(carta::splitMdTrackAtSample(sess15.mdDisc, 1, splitB, err),
+                        "15 second-pass splitMdTrackAtSample on Track B failed: " + err);
+                REQUIRE(sess15.mdDisc.tracks.size() == 4u, "15 expected 4 tracks after 2nd split");
+                sess15.mdDisc.tracks[1].halfWidthTitle = "Track B1";
+                sess15.mdDisc.tracks[2].halfWidthTitle = "Track B2";
+
+                carta::HiMdRecordResult splitRec2{};
+                REQUIRE(carta::writeHiMdIndex(sess15.mdDisc, "mock:mz-rh1", true, splitRec2, err),
+                        "15 second-pass writeHiMdIndex failed: " + err);
+                REQUIRE(splitRec2.blocksWritten == 0 && splitRec2.uploadedBytes == 0 &&
+                            splitRec2.icvUpdated,
+                        "15 second-pass in-place split must write 0 audio blocks and update ICV");
+
+                carta::HiMdDeviceStatus after15Pass2{};
+                REQUIRE(carta::probeHiMdDevice("mock:mz-rh1", after15Pass2, err),
+                        "15 probeHiMdDevice after 2nd split failed: " + err);
+                REQUIRE(after15Pass2.trackCount == 4 && after15Pass2.tracks.size() == 4u &&
+                            after15Pass2.tracks[0].title == "Track A" &&
+                            after15Pass2.tracks[1].title == "Track B1" &&
+                            after15Pass2.tracks[2].title == "Track B2" &&
+                            after15Pass2.tracks[3].title == "Track C",
+                        "15 second-pass split must produce 4 playable tracks with expected titles");
+
+                std::size_t sumPass2RawBytes15 = 0;
+                for (int ti = 0; ti < 4; ++ti) {
+                    const juce::File tmpSlice2 =
+                        juce::File::getSpecialLocation(juce::File::tempDirectory)
+                            .getChildFile("carta_himd_15_p2_" + juce::String(ti) + "_" +
+                                          juce::String(juce::Time::getHighResolutionTicks()) +
+                                          ".raw");
+                    REQUIRE(carta::dumpHiMdTrack("mock:mz-rh1", ti,
+                                                 tmpSlice2.getFullPathName().toStdString(),
+                                                 /*rawAudio=*/true, err),
+                            "15 pass-2 dumpHiMdTrack track " + std::to_string(ti) +
+                                " failed: " + err);
+                    juce::MemoryBlock rawSl2;
+                    REQUIRE(tmpSlice2.loadFileAsData(rawSl2) && rawSl2.getSize() > 0,
+                            "15 pass-2 sliced track raw dump must be non-empty");
+                    sumPass2RawBytes15 += rawSl2.getSize();
+                    tmpSlice2.deleteFile();
+                    std::vector<float> slL, slR;
+                    int slCh = 0;
+                    REQUIRE(carta::decodeRawAtracPayload(
+                                carta::mdCodecModeToString(r15.codec),
+                                static_cast<const std::uint8_t*>(rawSl2.getData()),
+                                rawSl2.getSize(), slL, slR, slCh, err),
+                            "15 pass-2 decodeRawAtracPayload failed: " + err);
+                    REQUIRE(slCh == 2 && slL.size() >= 20000u,
+                            "15 pass-2 sliced track decoded PCM must be valid");
+                }
+                REQUIRE(sumPass2RawBytes15 == origRawBytes15,
+                        "15 pass-2 sliced tracks raw byte sum must equal original track");
             }
         }
     }

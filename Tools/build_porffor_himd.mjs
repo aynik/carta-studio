@@ -3043,6 +3043,48 @@ export async function himdCommitBatch(deviceId, manifestFilePath) {
       throw new HiMDError('Not enough free Hi-MD TrackInfo slots for batch operation');
     }
 
+    // Fail-fast validation of all slice frame ranges BEFORE authenticating or freeing any slots /
+    // ATDATA regions, so a stale manifest can never corrupt existing on-disc audio.
+    if (slicePlans.length > 0) {
+      const preTotalFrames = {};
+      for (let i = 0; i < slicedSrcKeysAll.length; i++) {
+        const srcSlot = Number(slicedSrcKeysAll[i]) | 0;
+        const origTrack = himd.getTrack(srcSlot);
+        const fpb = getFramesPerBlock(origTrack);
+        let f = origTrack.firstFragment;
+        let tf = 0;
+        let guard = 0;
+        while (f !== 0 && guard < 4096) {
+          guard++;
+          const fo = himd.getFragment(f);
+          tf += (fo.lastBlock - fo.firstBlock) * fpb + (fo.lastFrame - fo.firstFrame + 1);
+          f = fo.nextFragment;
+        }
+        if (tf <= 0) {
+          throw new HiMDError('Source Hi-MD TrackInfo slot ' + srcSlot + ' has no audio fragments');
+        }
+        preTotalFrames[srcSlot] = tf;
+      }
+      for (let i = 0; i < slicePlans.length; i++) {
+        const sp = slicePlans[i];
+        const tf = preTotalFrames[sp.sourceSlot];
+        if (sp.startFrame < 0 || sp.startFrame >= tf) {
+          throw new HiMDError(
+            'Slice ' + sp.id + ' startFrame ' + sp.startFrame +
+              ' is out of range for source slot ' + sp.sourceSlot + ' (totalFrames=' + tf +
+              '); reload the Hi-MD disc before editing'
+          );
+        }
+        if (sp.endFrame >= 0 && (sp.endFrame <= sp.startFrame || sp.endFrame > tf + 16)) {
+          throw new HiMDError(
+            'Slice ' + sp.id + ' endFrame ' + sp.endFrame +
+              ' is out of range for source slot ' + sp.sourceSlot + ' (totalFrames=' + tf +
+              '); reload the Hi-MD disc before editing'
+          );
+        }
+      }
+    }
+
     const needsSecureSession =
       uploadPlans.length > 0 || slotsToFree.length > 0 || slicePlans.length > 0;
     let session = null;
