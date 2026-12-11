@@ -1206,8 +1206,10 @@ void Studio::getAllCommands(juce::Array<juce::CommandID>& ids) {
          {MenuId::fileImportAudio, MenuId::fileOpenProject, MenuId::fileSaveProject,
           MenuId::fileSaveProjectAs, MenuId::editUndo, MenuId::editRedo, MenuId::editCutSelection,
           MenuId::editCopySelection, MenuId::editPasteOverlap, MenuId::editSelectAll,
-          MenuId::editSplit, MenuId::editDuplicateClip, MenuId::fileNewProject, MenuId::mdGoToTrack,
-          MenuId::mdInsertTrackFromSelection, MenuId::mdAppendPartFromSelection}) {
+          MenuId::editSplit, MenuId::editDuplicateClip, MenuId::editDuplicateSelectionAfter,
+          MenuId::fileNewProject, MenuId::markerAddAtPlayhead, MenuId::mdGoToTrack,
+          MenuId::mdInsertTrackFromSelection, MenuId::mdAppendPartFromSelection,
+          MenuId::helpSearchCommands, MenuId::helpFocusTimeline}) {
         ids.add(id);
     }
 }
@@ -1261,16 +1263,21 @@ void Studio::getCommandInfo(juce::CommandID id, juce::ApplicationCommandInfo& in
     case MenuId::editDuplicateClip:
         key = 'd';
         break;
+    case MenuId::editDuplicateSelectionAfter:
+        key = 'd';
+        shift = true;
+        enabled = timeSelection.hasRange();
+        break;
     case MenuId::fileNewProject:
         key = 'n';
+        break;
+    case MenuId::markerAddAtPlayhead:
+        key = 'm';
         break;
     case MenuId::mdGoToTrack:
         key = 'g';
         shift = true;
         enabled = !session.mdDisc.tracks.empty();
-        break;
-    default:
-        enabled = false;
         break;
     case MenuId::mdInsertTrackFromSelection:
         key = 'i';
@@ -1281,6 +1288,16 @@ void Studio::getCommandInfo(juce::CommandID id, juce::ApplicationCommandInfo& in
         key = 'j';
         shift = true;
         enabled = canUseSelectionForDisc(true);
+        break;
+    case MenuId::helpSearchCommands:
+        key = 'p';
+        shift = true;
+        break;
+    case MenuId::helpFocusTimeline:
+        key = '0';
+        break;
+    default:
+        enabled = false;
         break;
     }
     info.setInfo("Carta Studio command", {}, "Editor", 0);
@@ -1457,9 +1474,8 @@ juce::PopupMenu Studio::getMenuForIndex(int index, const juce::String&) {
                                 "Paste and insert time (all layers and markers)",
                                 !clipboard.empty());
         pasteRippleMenu.addSeparator();
-        pasteRippleMenu.addItem(MenuId::editDuplicateSelectionAfter,
-                                "Duplicate selection after end (overlap) (Cmd/Ctrl+Shift+D)",
-                                timeSelection.hasRange());
+        pasteRippleMenu.addCommandItem(&commandManager, MenuId::editDuplicateSelectionAfter,
+                                       "Duplicate selection after end (overlap)");
         pasteRippleMenu.addItem(MenuId::editTrimOutsideSelection,
                                 selectedTimelineTracks().empty()
                                     ? "Trim outside selection (selected layers)"
@@ -1485,10 +1501,10 @@ juce::PopupMenu Studio::getMenuForIndex(int index, const juce::String&) {
         deleteRipple.addItem(MenuId::editRippleDeleteFocused, "Focused layer",
                              timeSelection.hasRange() && selectedTrack >= 0 &&
                                  selectedTrack < static_cast<int>(session.tracks.size()));
-        deleteRipple.addItem(MenuId::editRippleDeleteSelected, "Selected layers (Shift+Delete)",
+        deleteRipple.addItem(MenuId::editRippleDeleteSelected, "Selected layers",
                              timeSelection.hasRange());
         deleteRipple.addItem(MenuId::editRippleDeleteAll,
-                             "All layers and markers (Cmd/Ctrl+Delete)", timeSelection.hasRange());
+                             "All layers and markers", timeSelection.hasRange());
         pasteRippleMenu.addSubMenu("Delete and close gap", deleteRipple, timeSelection.hasRange());
 
         juce::PopupMenu insertRipple;
@@ -1505,14 +1521,14 @@ juce::PopupMenu Studio::getMenuForIndex(int index, const juce::String&) {
         m.addSeparator();
 
         m.addCommandItem(&commandManager, MenuId::editSelectAll, "Select all audio");
-        m.addItem(MenuId::editDeselectAll, "Deselect all (Esc)", hasAnyAudioSelection());
+        m.addItem(MenuId::editDeselectAll, "Deselect all", hasAnyAudioSelection());
 
         juce::PopupMenu selectionRoot;
         selectionRoot.addItem(MenuId::editSetTimeSelection, "Set time selection...",
                               !session.tracks.empty());
-        selectionRoot.addItem(MenuId::editMarkInAtPlayhead, "Mark selection in at playhead (I)",
+        selectionRoot.addItem(MenuId::editMarkInAtPlayhead, "Mark selection in at playhead",
                               !session.tracks.empty());
-        selectionRoot.addItem(MenuId::editMarkOutAtPlayhead, "Mark selection out at playhead (O)",
+        selectionRoot.addItem(MenuId::editMarkOutAtPlayhead, "Mark selection out at playhead",
                               liveInPresent && liveInGeneration == editGeneration);
         selectionRoot.addSeparator();
 
@@ -1560,12 +1576,12 @@ juce::PopupMenu Studio::getMenuForIndex(int index, const juce::String&) {
         selection.addSubMenu("Select on selected layers", scoped, hasScope && session.length() > 0);
 
         selection.addSeparator();
-        selection.addItem(MenuId::selExtendLeft, "Extend focus left one sample (Shift+Left)",
+        selection.addItem(MenuId::selExtendLeft, "Extend focus left one sample",
                           range || trackSelected);
-        selection.addItem(MenuId::selExtendRight, "Extend focus right one sample (Shift+Right)",
+        selection.addItem(MenuId::selExtendRight, "Extend focus right one sample",
                           range || trackSelected);
-        selection.addItem(MenuId::selExtendUp, "Extend selection up (Shift+Up)", range);
-        selection.addItem(MenuId::selExtendDown, "Extend selection down (Shift+Down)", range);
+        selection.addItem(MenuId::selExtendUp, "Extend selection up", range);
+        selection.addItem(MenuId::selExtendDown, "Extend selection down", range);
         selection.addSeparator();
         selection.addItem(MenuId::editRememberSelection, "Remember time selection", range);
         selection.addItem(
@@ -1575,39 +1591,39 @@ juce::PopupMenu Studio::getMenuForIndex(int index, const juce::String&) {
                           selectionMemory.present);
         selection.addSeparator();
         selection.addItem(MenuId::selStartEarlier,
-                          "Start one sample earlier (Cmd/Ctrl+Shift+Alt+Left)", range);
+                          "Start one sample earlier", range);
         selection.addItem(MenuId::selStartLater,
-                          "Start one sample later (Cmd/Ctrl+Shift+Alt+Right)", range);
-        selection.addItem(MenuId::selEndEarlier, "End one sample earlier (Shift+Alt+Left)", range);
-        selection.addItem(MenuId::selEndLater, "End one sample later (Shift+Alt+Right)", range);
-        selection.addItem(MenuId::selMoveEarlier, "Move one sample earlier (Cmd/Ctrl+Shift+Left)",
+                          "Start one sample later", range);
+        selection.addItem(MenuId::selEndEarlier, "End one sample earlier", range);
+        selection.addItem(MenuId::selEndLater, "End one sample later", range);
+        selection.addItem(MenuId::selMoveEarlier, "Move one sample earlier",
                           range);
-        selection.addItem(MenuId::selMoveLater, "Move one sample later (Cmd/Ctrl+Shift+Right)",
+        selection.addItem(MenuId::selMoveLater, "Move one sample later",
                           range);
         selectionRoot.addSubMenu("Adjust time selection", selection, !session.tracks.empty());
 
         juce::PopupMenu pointMenu;
-        pointMenu.addItem(MenuId::editPointSetAtPlayhead, "Set point at playhead (E)",
+        pointMenu.addItem(MenuId::editPointSetAtPlayhead, "Set point at playhead",
                           selectedTrack >= 0 &&
                               selectedTrack < static_cast<int>(session.tracks.size()));
-        pointMenu.addItem(MenuId::editPointNudgeLeft, "Move left one sample (,)", point);
-        pointMenu.addItem(MenuId::editPointNudgeRight, "Move right one sample (.)", point);
+        pointMenu.addItem(MenuId::editPointNudgeLeft, "Move left one sample", point);
+        pointMenu.addItem(MenuId::editPointNudgeRight, "Move right one sample", point);
         pointMenu.addSeparator();
 
         juce::PopupMenu pointNav;
         pointNav.addItem(MenuId::editPointNavMasterStart, "Master start", point);
         pointNav.addItem(MenuId::editPointNavMasterEnd, "Master end", point);
         pointNav.addSeparator();
-        pointNav.addItem(MenuId::editPointNavPrevMarker, "Previous marker (Alt+Page Up)", point);
-        pointNav.addItem(MenuId::editPointNavNextMarker, "Next marker (Alt+Page Down)", point);
+        pointNav.addItem(MenuId::editPointNavPrevMarker, "Previous marker", point);
+        pointNav.addItem(MenuId::editPointNavNextMarker, "Next marker", point);
         pointNav.addSeparator();
-        pointNav.addItem(MenuId::editPointNavPrevClipLayer, "Previous clip boundary (Alt+[)",
+        pointNav.addItem(MenuId::editPointNavPrevClipLayer, "Previous clip boundary",
                          point);
-        pointNav.addItem(MenuId::editPointNavNextClipLayer, "Next clip boundary (Alt+])", point);
+        pointNav.addItem(MenuId::editPointNavNextClipLayer, "Next clip boundary", point);
         pointNav.addItem(MenuId::editPointNavPrevClipAny,
-                         "Previous clip boundary on any layer (Shift+Alt+[)", point);
+                         "Previous clip boundary on any layer", point);
         pointNav.addItem(MenuId::editPointNavNextClipAny,
-                         "Next clip boundary on any layer (Shift+Alt+])", point);
+                         "Next clip boundary on any layer", point);
         pointMenu.addSubMenu("Move to boundary", pointNav, point);
         pointMenu.addSeparator();
 
@@ -1627,7 +1643,7 @@ juce::PopupMenu Studio::getMenuForIndex(int index, const juce::String&) {
         pointRange.addItem(MenuId::editPointSelectNextClipAny, "Next clip boundary on any layer",
                            point);
         pointMenu.addSubMenu("Select time to boundary", pointRange, point);
-        pointMenu.addItem(MenuId::editPointSelectGapLayer, "Select clip gap on point layer (Alt+G)",
+        pointMenu.addItem(MenuId::editPointSelectGapLayer, "Select clip gap on point layer",
                           point);
         pointMenu.addItem(MenuId::editPointSelectGapIndependent,
                           "Select common clip gap on independently selected layers",
@@ -1664,7 +1680,7 @@ juce::PopupMenu Studio::getMenuForIndex(int index, const juce::String&) {
         clipMenu.addItem(MenuId::editDeleteClip, "Delete selected clip");
         clipMenu.addItem(MenuId::clipRename,
                          selectedMarker >= 0 ? "Rename selected clip..."
-                                             : "Rename selected clip... (F2)",
+                                             : "Rename selected clip...",
                          validSelection());
         clipMenu.addItem(MenuId::clipJoinNext, "Join selected clip with next", validSelection());
         juce::PopupMenu splitTracks;
@@ -1677,9 +1693,9 @@ juce::PopupMenu Studio::getMenuForIndex(int index, const juce::String&) {
         clipMenu.addItem(MenuId::clipTrimToSamples, "Trim clip to sample range...",
                          validSelection());
         clipMenu.addItem(MenuId::clipSlip, "Slip clip source audio...", validSelection());
-        clipMenu.addItem(MenuId::clipNudgeLeft, "Nudge clip left one sample (Cmd/Ctrl+Alt+Left)",
+        clipMenu.addItem(MenuId::clipNudgeLeft, "Nudge clip left one sample",
                          validSelection());
-        clipMenu.addItem(MenuId::clipNudgeRight, "Nudge clip right one sample (Cmd/Ctrl+Alt+Right)",
+        clipMenu.addItem(MenuId::clipNudgeRight, "Nudge clip right one sample",
                          validSelection());
 
         juce::PopupMenu align;
@@ -1708,11 +1724,11 @@ juce::PopupMenu Studio::getMenuForIndex(int index, const juce::String&) {
         clipMenu.addSubMenu("Align selected clip", align, clipSelected);
 
         juce::PopupMenu trimEdge;
-        trimEdge.addItem(MenuId::clipNudgeStartEarlier, "Start earlier one sample (F5)",
+        trimEdge.addItem(MenuId::clipNudgeStartEarlier, "Start earlier one sample",
                          canAdjustEdge);
-        trimEdge.addItem(MenuId::clipNudgeStartLater, "Start later one sample (F6)", canAdjustEdge);
-        trimEdge.addItem(MenuId::clipNudgeEndEarlier, "End earlier one sample (F7)", canAdjustEdge);
-        trimEdge.addItem(MenuId::clipNudgeEndLater, "End later one sample (F8)", canAdjustEdge);
+        trimEdge.addItem(MenuId::clipNudgeStartLater, "Start later one sample", canAdjustEdge);
+        trimEdge.addItem(MenuId::clipNudgeEndEarlier, "End earlier one sample", canAdjustEdge);
+        trimEdge.addItem(MenuId::clipNudgeEndLater, "End later one sample", canAdjustEdge);
         clipMenu.addSubMenu(hasClips ? "Adjust selected clip edges" : "Adjust clip edge", trimEdge,
                             canAdjustEdge);
 
@@ -1756,7 +1772,7 @@ juce::PopupMenu Studio::getMenuForIndex(int index, const juce::String&) {
         selectedClipsMenu.addItem(MenuId::selectedClipsSelectSpan,
                                   "Select time spanned by selected clips", hasClips);
         selectedClipsMenu.addSeparator();
-        selectedClipsMenu.addItem(MenuId::clipToggleSelection, "Toggle focused clip (G)",
+        selectedClipsMenu.addItem(MenuId::clipToggleSelection, "Toggle focused clip",
                                   validSelection());
         selectedClipsMenu.addSeparator();
         selectedClipsMenu.addItem(MenuId::selectedClipsGroup, "Group selected clips",
@@ -1764,13 +1780,13 @@ juce::PopupMenu Studio::getMenuForIndex(int index, const juce::String&) {
         selectedClipsMenu.addItem(MenuId::selectedClipsUngroup, "Ungroup selected clips",
                                   hasClips || validSelection());
         selectedClipsMenu.addSeparator();
-        selectedClipsMenu.addItem(MenuId::selectedClipsCopy, "Copy clips (Cmd/Ctrl+C)", hasClips);
-        selectedClipsMenu.addItem(MenuId::selectedClipsCut, "Cut clips (Cmd/Ctrl+X)", hasClips);
-        selectedClipsMenu.addItem(MenuId::selectedClipsDelete, "Delete clips (Delete)", hasClips);
+        selectedClipsMenu.addItem(MenuId::selectedClipsCopy, "Copy clips", hasClips);
+        selectedClipsMenu.addItem(MenuId::selectedClipsCut, "Cut clips", hasClips);
+        selectedClipsMenu.addItem(MenuId::selectedClipsDelete, "Delete clips", hasClips);
         selectedClipsMenu.addItem(MenuId::selectedClipsDuplicate,
-                                  "Duplicate clips after span (Cmd/Ctrl+D)", hasClips);
+                                  "Duplicate clips after span", hasClips);
         selectedClipsMenu.addItem(MenuId::selectedClipsSplit,
-                                  "Split clips at playhead (Cmd/Ctrl+B)", hasClips);
+                                  "Split clips at playhead", hasClips);
         selectedClipsMenu.addItem(MenuId::selectedClipsMove, "Move clips...", hasClips);
         selectedClipsMenu.addItem(MenuId::selectedClipsJoin, "Join compatible selected clips",
                                   timelineClipSelection.get(editGeneration).size() >= 2);
@@ -1783,7 +1799,7 @@ juce::PopupMenu Studio::getMenuForIndex(int index, const juce::String&) {
         selectedClipsMenu.addItem(MenuId::layerConsolidateAllowRouting,
                                   "Consolidate allowing routing changes...",
                                   hasClips && !activeExport && pendingImports.empty());
-        selectedClipsMenu.addItem(MenuId::selectedClipsZoom, "Zoom to selected clips (Shift+Z)",
+        selectedClipsMenu.addItem(MenuId::selectedClipsZoom, "Zoom to selected clips",
                                   hasClips);
         selectedClipsMenu.addItem(MenuId::selectedClipsGainFades, "Set gain and fades...",
                                   hasClips);
@@ -1794,11 +1810,11 @@ juce::PopupMenu Studio::getMenuForIndex(int index, const juce::String&) {
                                   timelineClipSelection.get(editGeneration).size() == 2);
 
         juce::PopupMenu selectedEdges;
-        selectedEdges.addItem(MenuId::clipNudgeStartEarlier, "Start earlier one sample (F5)",
+        selectedEdges.addItem(MenuId::clipNudgeStartEarlier, "Start earlier one sample",
                               hasClips);
-        selectedEdges.addItem(MenuId::clipNudgeStartLater, "Start later one sample (F6)", hasClips);
-        selectedEdges.addItem(MenuId::clipNudgeEndEarlier, "End earlier one sample (F7)", hasClips);
-        selectedEdges.addItem(MenuId::clipNudgeEndLater, "End later one sample (F8)", hasClips);
+        selectedEdges.addItem(MenuId::clipNudgeStartLater, "Start later one sample", hasClips);
+        selectedEdges.addItem(MenuId::clipNudgeEndEarlier, "End earlier one sample", hasClips);
+        selectedEdges.addItem(MenuId::clipNudgeEndLater, "End later one sample", hasClips);
         selectedEdges.addSeparator();
         selectedEdges.addItem(MenuId::selectedClipsMoveStarts, "Move starts by samples...",
                               hasClips);
@@ -1811,9 +1827,9 @@ juce::PopupMenu Studio::getMenuForIndex(int index, const juce::String&) {
         selectedClipsMenu.addSubMenu("Adjust selected clip edges", selectedEdges, hasClips);
 
         selectedClipsMenu.addItem(MenuId::selectedClipsNudgeLeft,
-                                  "Nudge clips left one sample (Cmd/Ctrl+Alt+Left)", hasClips);
+                                  "Nudge clips left one sample", hasClips);
         selectedClipsMenu.addItem(MenuId::selectedClipsNudgeRight,
-                                  "Nudge clips right one sample (Cmd/Ctrl+Alt+Right)", hasClips);
+                                  "Nudge clips right one sample", hasClips);
         selectedClipsMenu.addItem(MenuId::selectedClipsSequence, "Sequence clips by start time",
                                   timelineClipSelection.get(editGeneration).size() >= 2);
         selectedClipsMenu.addItem(MenuId::selectedClipsDistribute,
@@ -1855,7 +1871,7 @@ juce::PopupMenu Studio::getMenuForIndex(int index, const juce::String&) {
     if (index == MenuBarIndex::transport) {
         m.addItem(MenuId::transportPlayPause, displayPlaying ? "Pause" : "Play");
         m.addItem(MenuId::transportStop, "Stop and return to start");
-        m.addItem(MenuId::transportStopAtPlayhead, "Stop at playhead (K)");
+        m.addItem(MenuId::transportStopAtPlayhead, "Stop at playhead");
         m.addSeparator();
 
         juce::PopupMenu playSelMenu;
@@ -1927,13 +1943,13 @@ juce::PopupMenu Studio::getMenuForIndex(int index, const juce::String&) {
         m.addSubMenu("Audition", auditionMenu);
 
         juce::PopupMenu seekMenu;
-        seekMenu.addItem(MenuId::seekOneSampleEarlier, "Playhead one sample earlier (Left)",
+        seekMenu.addItem(MenuId::seekOneSampleEarlier, "Playhead one sample earlier",
                          session.length() > 0);
-        seekMenu.addItem(MenuId::seekOneSampleLater, "Playhead one sample later (Right)",
+        seekMenu.addItem(MenuId::seekOneSampleLater, "Playhead one sample later",
                          session.length() > 0);
-        seekMenu.addItem(MenuId::seekMasterStart, "Playhead to master start (Home)",
+        seekMenu.addItem(MenuId::seekMasterStart, "Playhead to master start",
                          session.length() > 0);
-        seekMenu.addItem(MenuId::seekMasterEnd, "Playhead to master end (End)",
+        seekMenu.addItem(MenuId::seekMasterEnd, "Playhead to master end",
                          session.length() > 0);
         m.addSubMenu("Seek", seekMenu, session.length() > 0);
         m.addSeparator();
@@ -1950,13 +1966,14 @@ juce::PopupMenu Studio::getMenuForIndex(int index, const juce::String&) {
     if (index == MenuBarIndex::markers) {
         const bool singleMdTrack =
             discWorkspaceVisible && discWorkspace.singleSelectedTrackIndex() >= 0;
-        m.addItem(MenuId::markerAddAtPlayhead, "Add track marker at playhead");
+        m.addCommandItem(&commandManager, MenuId::markerAddAtPlayhead,
+                         "Add track marker at playhead");
         m.addItem(MenuId::editPointAddMarker, "Add track marker at edit point",
                   timeSelection.hasPoint() &&
                       timeSelection.firstTrack < static_cast<int>(session.tracks.size()) &&
                       timeSelection.start < carta::projectEndSample(session));
-        m.addItem(MenuId::markerRename, "Rename selected marker... (F2)", selectedMarker >= 0);
-        m.addItem(MenuId::markerSetPosition, "Set marker position... (P)", selectedMarker >= 0);
+        m.addItem(MenuId::markerRename, "Rename selected marker...", selectedMarker >= 0);
+        m.addItem(MenuId::markerSetPosition, "Set marker position...", selectedMarker >= 0);
         m.addItem(MenuId::markerDelete, "Delete selected marker", selectedMarker >= 0);
         m.addSeparator();
 
@@ -1971,18 +1988,18 @@ juce::PopupMenu Studio::getMenuForIndex(int index, const juce::String&) {
         mdMenu.addItem(MenuId::mdPreviewFromSelected, "Preview from selected MD track",
                        singleMdTrack);
         mdMenu.addItem(MenuId::mdEditTrackTitleForms,
-                       "Edit selected MD track title forms... (Shift+F2)", singleMdTrack);
+                       "Edit selected MD track title forms...", singleMdTrack);
         m.addSubMenu("MiniDisc Tracks", mdMenu);
 
         juce::PopupMenu navListMenu;
         navListMenu.addItem(MenuId::markerPrev, "Previous marker", !session.markers.empty());
         navListMenu.addItem(MenuId::markerNext, "Next marker", !session.markers.empty());
-        navListMenu.addItem(MenuId::markerFocusPrev, "Focus previous marker (Shift+Page Up)",
+        navListMenu.addItem(MenuId::markerFocusPrev, "Focus previous marker",
                             !session.markers.empty());
-        navListMenu.addItem(MenuId::markerFocusNext, "Focus next marker (Shift+Page Down)",
+        navListMenu.addItem(MenuId::markerFocusNext, "Focus next marker",
                             !session.markers.empty());
         navListMenu.addSeparator();
-        navListMenu.addItem(MenuId::markerAuditionBoundary, "Audition focused marker boundary (B)",
+        navListMenu.addItem(MenuId::markerAuditionBoundary, "Audition focused marker boundary",
                             selectedMarker >= 0);
         navListMenu.addSeparator();
         navListMenu.addItem(MenuId::markerTrackList, "Track list...", session.length() > 0);
@@ -1991,10 +2008,10 @@ juce::PopupMenu Studio::getMenuForIndex(int index, const juce::String&) {
         m.addSubMenu("Navigate", navListMenu);
 
         juce::PopupMenu editShiftMenu;
-        editShiftMenu.addItem(MenuId::markerNudgeLeft, "Move selected marker left one sample (F9)",
+        editShiftMenu.addItem(MenuId::markerNudgeLeft, "Move selected marker left one sample",
                               selectedMarker >= 0);
         editShiftMenu.addItem(MenuId::markerNudgeRight,
-                              "Move selected marker right one sample (F10)", selectedMarker >= 0);
+                              "Move selected marker right one sample", selectedMarker >= 0);
         editShiftMenu.addSeparator();
         editShiftMenu.addItem(MenuId::markerShiftAll, "Shift all markers...",
                               !session.markers.empty());
@@ -2155,7 +2172,7 @@ juce::PopupMenu Studio::getMenuForIndex(int index, const juce::String&) {
 
         juce::PopupMenu zoomSubMenu;
         zoomSubMenu.addItem(MenuId::clipZoom, "Zoom to focused clip", validSelection());
-        zoomSubMenu.addItem(MenuId::selectedClipsZoom, "Zoom to selected clips (Shift+Z)",
+        zoomSubMenu.addItem(MenuId::selectedClipsZoom, "Zoom to selected clips",
                             !timelineClipSelection.get(editGeneration).empty());
         zoomSubMenu.addItem(MenuId::editZoomToSelection, "Zoom to time selection",
                             timeSelection.hasRange());
@@ -2164,7 +2181,7 @@ juce::PopupMenu Studio::getMenuForIndex(int index, const juce::String&) {
         zoomSubMenu.addSeparator();
         zoomSubMenu.addItem(MenuId::viewFitLayersVertically, "Fit layers vertically",
                             !session.tracks.empty());
-        zoomSubMenu.addItem(MenuId::viewTogglePrevZoom, "Toggle previous zoom (Z)",
+        zoomSubMenu.addItem(MenuId::viewTogglePrevZoom, "Toggle previous zoom",
                             zoomMemory.available());
         m.addSubMenu("Zoom", zoomSubMenu);
 
@@ -2190,14 +2207,14 @@ juce::PopupMenu Studio::getMenuForIndex(int index, const juce::String&) {
         navViewMenu.addSubMenu("Timeline time units", timeFormat);
         navViewMenu.addSeparator();
         navViewMenu.addItem(MenuId::navClipBoundaryPrevLayer,
-                            "Previous clip boundary on selected layer ([)", selectedTrack >= 0);
+                            "Previous clip boundary on selected layer", selectedTrack >= 0);
         navViewMenu.addItem(MenuId::navClipBoundaryNextLayer,
-                            "Next clip boundary on selected layer (])", selectedTrack >= 0);
+                            "Next clip boundary on selected layer", selectedTrack >= 0);
         navViewMenu.addItem(MenuId::navClipBoundaryPrevAny,
-                            "Previous clip boundary on any layer (Shift+[)",
+                            "Previous clip boundary on any layer",
                             !session.tracks.empty());
         navViewMenu.addItem(MenuId::navClipBoundaryNextAny,
-                            "Next clip boundary on any layer (Shift+])", !session.tracks.empty());
+                            "Next clip boundary on any layer", !session.tracks.empty());
         navViewMenu.addSeparator();
         navViewMenu.addItem(MenuId::viewBrowseOverlaps, "Browse clip overlaps...",
                             !session.tracks.empty());
@@ -2222,9 +2239,9 @@ juce::PopupMenu Studio::getMenuForIndex(int index, const juce::String&) {
         m.addItem(MenuId::layerDuplicate, "Duplicate layer", valid);
         m.addItem(MenuId::layerRemove, "Remove layer", valid);
         m.addSeparator();
-        m.addItem(MenuId::layerMute, "Mute focused layer (M)", valid,
+        m.addItem(MenuId::layerMute, "Mute focused layer", valid,
                   valid && session.tracks[static_cast<size_t>(selectedTrack)].muted);
-        m.addItem(MenuId::layerSolo, "Solo focused layer (S)", valid,
+        m.addItem(MenuId::layerSolo, "Solo focused layer", valid,
                   valid && session.tracks[static_cast<size_t>(selectedTrack)].solo);
         m.addItem(MenuId::layerGainBalance, "Gain and balance...", valid);
         m.addItem(MenuId::layerEditMixList, "Edit or mix multiple layers...",
@@ -2246,9 +2263,9 @@ juce::PopupMenu Studio::getMenuForIndex(int index, const juce::String&) {
         arrangeMenu.addItem(MenuId::layerExpandAll, "Expand all layers", !session.tracks.empty());
         arrangeMenu.addSeparator();
         arrangeMenu.addItem(MenuId::layerSetHeight, "Set layer height...", valid);
-        arrangeMenu.addItem(MenuId::layerHeightDecrease, "Decrease layer height (Shift+Alt+Up)",
+        arrangeMenu.addItem(MenuId::layerHeightDecrease, "Decrease layer height",
                             valid);
-        arrangeMenu.addItem(MenuId::layerHeightIncrease, "Increase layer height (Shift+Alt+Down)",
+        arrangeMenu.addItem(MenuId::layerHeightIncrease, "Increase layer height",
                             valid);
         arrangeMenu.addItem(
             MenuId::layerChannelHeights, "Channel heights...",
@@ -2271,27 +2288,27 @@ juce::PopupMenu Studio::getMenuForIndex(int index, const juce::String&) {
         m.addSubMenu("Layout", arrangeMenu);
 
         juce::PopupMenu navLayerMenu;
-        navLayerMenu.addItem(MenuId::layerBrowseNavigator, "Browse layers and clips... (F3)",
+        navLayerMenu.addItem(MenuId::layerBrowseNavigator, "Browse layers and clips...",
                              !session.tracks.empty());
         navLayerMenu.addSeparator();
-        navLayerMenu.addItem(MenuId::layerSelectPrev, "Select previous layer (Alt+Up)",
+        navLayerMenu.addItem(MenuId::layerSelectPrev, "Select previous layer",
                              !session.tracks.empty());
-        navLayerMenu.addItem(MenuId::layerSelectNext, "Select next layer (Alt+Down)",
+        navLayerMenu.addItem(MenuId::layerSelectNext, "Select next layer",
                              !session.tracks.empty());
         navLayerMenu.addItem(MenuId::layerFocusPrev,
-                             "Focus previous layer without seeking (Shift+F7)",
+                             "Focus previous layer without seeking",
                              !session.tracks.empty());
-        navLayerMenu.addItem(MenuId::layerFocusNext, "Focus next layer without seeking (Shift+F8)",
+        navLayerMenu.addItem(MenuId::layerFocusNext, "Focus next layer without seeking",
                              !session.tracks.empty());
         navLayerMenu.addSeparator();
         navLayerMenu.addItem(MenuId::layerSelectPrevClip,
-                             "Select previous clip on layer (Alt+Left)", valid);
-        navLayerMenu.addItem(MenuId::layerSelectNextClip, "Select next clip on layer (Alt+Right)",
+                             "Select previous clip on layer", valid);
+        navLayerMenu.addItem(MenuId::layerSelectNextClip, "Select next clip on layer",
                              valid);
         navLayerMenu.addItem(MenuId::layerFocusPrevClip,
-                             "Focus previous clip without seeking (Shift+F5)", valid);
+                             "Focus previous clip without seeking", valid);
         navLayerMenu.addItem(MenuId::layerFocusNextClip,
-                             "Focus next clip without seeking (Shift+F6)", valid);
+                             "Focus next clip without seeking", valid);
         m.addSubMenu("Navigate", navLayerMenu);
 
         juce::PopupMenu routingMenu;
@@ -2347,7 +2364,7 @@ juce::PopupMenu Studio::getMenuForIndex(int index, const juce::String&) {
         selSourcesMenu.addSubMenu("Selected rows", rows, selectedRows);
 
         juce::PopupMenu independent;
-        independent.addItem(MenuId::layerToggleIndependent, "Toggle focused layer (T)", valid);
+        independent.addItem(MenuId::layerToggleIndependent, "Toggle focused layer", valid);
         independent.addItem(MenuId::layerSelectAllIndependent, "Select all layers",
                             !session.tracks.empty());
         independent.addItem(MenuId::layerClearIndependent, "Clear layer selection", hasIndependent);
@@ -2381,13 +2398,9 @@ juce::PopupMenu Studio::getMenuForIndex(int index, const juce::String&) {
     }
 
     if (index == MenuBarIndex::help) {
-        m.addItem(MenuId::helpSearchCommands, "Search commands (Cmd/Ctrl+Shift+P)...");
-        m.addItem(
-            MenuId::helpFocusTimeline,
-            "Focus timeline (" +
-                juce::KeyPress('0', juce::ModifierKeys::commandModifier, 0).getTextDescription() +
-                ")");
-        m.addItem(MenuId::helpAnnounceTimeline, "Announce timeline status (F4)");
+        m.addCommandItem(&commandManager, MenuId::helpSearchCommands, "Search commands...");
+        m.addCommandItem(&commandManager, MenuId::helpFocusTimeline, "Focus timeline");
+        m.addItem(MenuId::helpAnnounceTimeline, "Announce timeline status");
         m.addItem(MenuId::helpKeyboardShortcuts, "Keyboard shortcuts...");
         m.addSeparator();
         m.addItem(MenuId::helpExportDiagnosticLog, "Export Diagnostic Log...");
@@ -4115,18 +4128,6 @@ bool Studio::keyPressed(const juce::KeyPress& key) {
         nudgeTrackHeight(key.getKeyCode() == juce::KeyPress::upKey ? -1 : 1);
         return true;
     }
-    if (key.getModifiers().isShiftDown() && !key.getModifiers().isAltDown() &&
-        !key.getModifiers().isCommandDown() && !key.getModifiers().isCtrlDown() &&
-        (key.getKeyCode() == juce::KeyPress::F5Key || key.getKeyCode() == juce::KeyPress::F6Key)) {
-        focusAdjacentClip(key.getKeyCode() == juce::KeyPress::F6Key);
-        return true;
-    }
-    if (key.getModifiers().isShiftDown() && !key.getModifiers().isAltDown() &&
-        !key.getModifiers().isCommandDown() && !key.getModifiers().isCtrlDown() &&
-        (key.getKeyCode() == juce::KeyPress::F7Key || key.getKeyCode() == juce::KeyPress::F8Key)) {
-        focusAdjacentTrack(key.getKeyCode() == juce::KeyPress::F8Key);
-        return true;
-    }
     if (key.getModifiers().isShiftDown() && !key.getModifiers().isCommandDown() &&
         !key.getModifiers().isAltDown() &&
         (key.getKeyCode() == juce::KeyPress::upKey ||
@@ -4223,20 +4224,6 @@ bool Studio::keyPressed(const juce::KeyPress& key) {
         stopAtPlayhead();
         return true;
     }
-    if (key.getKeyCode() == juce::KeyPress::F2Key && key.getModifiers().isShiftDown() &&
-        !key.getModifiers().isAltDown() && !key.getModifiers().isCtrlDown() &&
-        !key.getModifiers().isCommandDown()) {
-        editSelectedTrackTitleForms();
-        return true;
-    }
-    if (key.getKeyCode() == juce::KeyPress::F2Key && !key.getModifiers().isAnyModifierKeyDown()) {
-        if (selectedMarker >= 0 && selectedMarker < static_cast<int>(session.markers.size())) {
-            renameMarker();
-        } else {
-            renameClip();
-        }
-        return true;
-    }
     if (selectedMarker >= 0 && !key.getModifiers().isAnyModifierKeyDown()) {
         const auto c =
             juce::CharacterFunctions::toLowerCase(static_cast<juce::juce_wchar>(key.getKeyCode()));
@@ -4248,14 +4235,6 @@ bool Studio::keyPressed(const juce::KeyPress& key) {
             auditionFocusedMarker();
             return true;
         }
-    }
-    if (key.getKeyCode() == juce::KeyPress::F3Key && !key.getModifiers().isAnyModifierKeyDown()) {
-        showTrackClipNavigator();
-        return true;
-    }
-    if (key.getKeyCode() == juce::KeyPress::F4Key && !key.getModifiers().isAnyModifierKeyDown()) {
-        announceTimeline();
-        return true;
     }
     if (!key.getModifiers().isAnyModifierKeyDown() &&
         juce::CharacterFunctions::toLowerCase(static_cast<juce::juce_wchar>(key.getKeyCode())) ==
@@ -4324,32 +4303,6 @@ bool Studio::keyPressed(const juce::KeyPress& key) {
         if (key.getKeyCode() == juce::KeyPress::pageUpKey ||
             key.getKeyCode() == juce::KeyPress::pageDownKey) {
             navigateMarker(key.getKeyCode() == juce::KeyPress::pageDownKey);
-            return true;
-        }
-        if (key.getKeyCode() == juce::KeyPress::F5Key) {
-            nudgeSelectedClipEdge(MenuId::clipNudgeStartEarlier);
-            return true;
-        }
-        if (key.getKeyCode() == juce::KeyPress::F6Key) {
-            nudgeSelectedClipEdge(MenuId::clipNudgeStartLater);
-            return true;
-        }
-        if (key.getKeyCode() == juce::KeyPress::F7Key) {
-            nudgeSelectedClipEdge(MenuId::clipNudgeEndEarlier);
-            return true;
-        }
-        if (key.getKeyCode() == juce::KeyPress::F8Key) {
-            nudgeSelectedClipEdge(MenuId::clipNudgeEndLater);
-            return true;
-        }
-        if (key.getKeyCode() == juce::KeyPress::F9Key ||
-            key.getKeyCode() == juce::KeyPress::F10Key) {
-            juce::String error;
-            if (!nudgeMarker(selectedMarker, key.getKeyCode() == juce::KeyPress::F9Key ? -1 : 1,
-                             error)) {
-                status.setText(error, juce::dontSendNotification);
-                announceNavigation(error);
-            }
             return true;
         }
     }

@@ -61,9 +61,7 @@ class TimelineOverview final : public juce::ScrollBar {
             }
             return true;
         }
-        if (code == juce::KeyPress::deleteKey || code == juce::KeyPress::backspaceKey ||
-            code == juce::KeyPress::F2Key ||
-            (code >= juce::KeyPress::F5Key && code <= juce::KeyPress::F10Key)) {
+        if (code == juce::KeyPress::deleteKey || code == juce::KeyPress::backspaceKey) {
             return true;
         }
         const auto c = juce::CharacterFunctions::toLowerCase(static_cast<juce::juce_wchar>(code));

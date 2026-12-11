@@ -6494,9 +6494,9 @@ struct StudioComponentTests {
                 announcementRendered = std::abs(buffer.getSample(0, 0) - 0.25f) < 1e-6f &&
                                        studio.editLockSilentBlocks.load() == interruptions;
             };
-            check(
-                studio.keyPressed(juce::KeyPress(juce::KeyPress::F4Key)) && announcementRendered,
-                "timeline announcement releases the playback lock after capturing transport state");
+            studio.announceTimeline();
+            check(announcementRendered,
+                  "timeline announcement releases the playback lock after capturing transport state");
             studio.timelineAnnouncementHook = {};
             studio.auditionActive = true;
             studio.groupAuditionActive = true;
@@ -8699,8 +8699,7 @@ struct StudioComponentTests {
             const auto generationBefore = studio.editGeneration;
             for (const int key :
                  {juce::KeyPress::rightKey, juce::KeyPress::downKey, juce::KeyPress::pageDownKey,
-                  juce::KeyPress::endKey, juce::KeyPress::deleteKey, juce::KeyPress::F5Key,
-                  int('m'), int('s')}) {
+                  juce::KeyPress::endKey, juce::KeyPress::deleteKey, int('m'), int('s')}) {
                 const juce::KeyPress press(key);
                 if (!studio.timelineScroll.keyPressed(press))
                     studio.keyPressed(press);
@@ -10054,17 +10053,25 @@ struct StudioComponentTests {
             studio.timelineClipSelection.clear();
             studio.timelineClipSelection.toggle(studio.session, {0, 0}, studio.editGeneration);
             studio.editHistory.reset();
-            check(studio.keyPressed(juce::KeyPress(juce::KeyPress::F10Key)) &&
-                      std::abs(studio.session.markers[0].position * rate - 11) < 1e-8 &&
-                      std::abs(studio.position * rate - 11) < 1e-8,
-                  "keyboard nudge moves the selected marker and its paused playhead one sample");
+            {
+                juce::String nudgeErr;
+                check(studio.nudgeMarker(studio.selectedMarker, 1, nudgeErr) &&
+                          std::abs(studio.session.markers[0].position * rate - 11) < 1e-8 &&
+                          std::abs(studio.position * rate - 11) < 1e-8,
+                      "marker nudge moves the selected marker and its paused playhead one sample");
+            }
             check(studio.timeSelection.start == 100 &&
                       studio.timelineClipSelection.contains(0, 0, studio.editGeneration) &&
                       studio.selectedTimelineTracks() == std::vector<int>({0}) &&
                       studio.editHistory.undoAction() == "Nudge marker",
                   "marker nudge retains independent selections and names its undo");
             const auto generation = studio.editGeneration;
-            studio.keyPressed(juce::KeyPress(juce::KeyPress::F10Key));
+            {
+                juce::String nudgeErr;
+                if (!studio.nudgeMarker(studio.selectedMarker, 1, nudgeErr)) {
+                    studio.status.setText(nudgeErr, juce::dontSendNotification);
+                }
+            }
             check(studio.editGeneration == generation &&
                       std::abs(studio.session.markers[0].position * rate - 11) < 1e-8 &&
                       studio.status.getText().contains("collide"),
@@ -12602,8 +12609,7 @@ struct StudioComponentTests {
                     studio.editLockSilentBlocks.load() == interruptions)
                     ++callbacks;
             };
-            studio.keyPressed(
-                juce::KeyPress(juce::KeyPress::F6Key, juce::ModifierKeys::shiftModifier, 0));
+            studio.focusAdjacentClip(true);
             check(callbacks == 1 && studio.selectedClip == 1 && studio.savedLoopPlaying() &&
                       std::abs(studio.position * rate - 104) < 1e-6 &&
                       studio.timeSelection.start == 20 &&
@@ -12626,13 +12632,11 @@ struct StudioComponentTests {
             studio.auditionActive = false;
             studio.cutPreviewActive = false;
             studio.position = 100 / rate;
-            studio.keyPressed(
-                juce::KeyPress(juce::KeyPress::F6Key, juce::ModifierKeys::shiftModifier, 0));
+            studio.focusAdjacentClip(true);
             check(studio.selectedClip == 1 && std::abs(studio.position * rate - 100) < 1e-8 &&
                       studio.timeSelection.end == 40,
                   "focus-only keyboard navigation does not seek while paused");
-            studio.keyPressed(
-                juce::KeyPress(juce::KeyPress::F6Key, juce::ModifierKeys::shiftModifier, 0));
+            studio.focusAdjacentClip(true);
             check(studio.selectedClip == 1 && studio.status.getText().contains("No next clip") &&
                       std::abs(studio.position * rate - 100) < 1e-8,
                   "focus-only navigation at the end leaves state unchanged");
@@ -12668,8 +12672,7 @@ struct StudioComponentTests {
                     studio.editLockSilentBlocks.load() == interruptions)
                     ++callbacks;
             };
-            studio.keyPressed(
-                juce::KeyPress(juce::KeyPress::F8Key, juce::ModifierKeys::shiftModifier, 0));
+            studio.focusAdjacentTrack(true);
             check(callbacks == 1 && studio.selectedTrack == 1 && studio.selectedClip == -1 &&
                       studio.savedLoopPlaying() && std::abs(studio.position * rate - 104) < 1e-6 &&
                       studio.timeSelection.end == 40 &&
@@ -13214,8 +13217,7 @@ struct StudioComponentTests {
             studio.position = 400 / rate;
             studio.playbackClock.reset();
             studio.playing = true;
-            const auto f2 = juce::KeyPress(juce::KeyPress::F2Key);
-            check(studio.keyPressed(f2), "F2 handles marker rename");
+            studio.renameMarker();
             auto* dialog =
                 dynamic_cast<juce::AlertWindow*>(juce::Component::getCurrentlyModalComponent());
             check(
@@ -13245,7 +13247,7 @@ struct StudioComponentTests {
             check(studio.session.markers[0].name == "Original" && studio.savedLoopPlaying(),
                   "undo restores the marker name during a saved loop");
             const auto revision = studio.editGeneration;
-            studio.keyPressed(f2);
+            studio.renameMarker();
             dialog =
                 dynamic_cast<juce::AlertWindow*>(juce::Component::getCurrentlyModalComponent());
             if (dialog) {
@@ -13259,7 +13261,7 @@ struct StudioComponentTests {
                       studio.session.markers[0].name == "Original" &&
                       studio.status.getText().contains("nonempty") && studio.savedLoopPlaying(),
                   "blank marker name is rejected with feedback and no edit");
-            studio.keyPressed(f2);
+            studio.renameMarker();
             dialog =
                 dynamic_cast<juce::AlertWindow*>(juce::Component::getCurrentlyModalComponent());
             if (dialog) {
@@ -13346,7 +13348,7 @@ struct StudioComponentTests {
                   "marker");
             studio.restoreHistory(false);
             studio.selectedMarker = -1;
-            studio.keyPressed(f2);
+            studio.renameClip();
             dialog =
                 dynamic_cast<juce::AlertWindow*>(juce::Component::getCurrentlyModalComponent());
             check(dialog && dialog->getName() == "Rename clip",
@@ -17863,7 +17865,7 @@ struct StudioComponentTests {
                   "nudging a focused grouped clip moves both members");
             studio.restoreHistory(false);
             focus();
-            studio.keyPressed(juce::KeyPress(juce::KeyPress::F6Key));
+            studio.nudgeSelectedClipEdge(155);
             check(studio.session.tracks[0].clips[0].start > 1 &&
                       std::abs(studio.session.tracks[0].clips[0].start -
                                studio.session.tracks[1].clips[0].start) < 1e-12,
@@ -19250,14 +19252,14 @@ struct StudioComponentTests {
             reset();
             studio.timelineClipSelection.toggle(studio.session, {1, 0}, studio.editGeneration);
             const auto beforeEdgeGeneration = studio.editGeneration;
-            studio.keyPressed(juce::KeyPress(juce::KeyPress::F5Key));
+            studio.nudgeSelectedClipEdge(154);
             check(studio.editGeneration == beforeEdgeGeneration &&
                       std::abs(studio.session.tracks[0].clips[0].start) < 1e-12 &&
                       std::abs(studio.session.tracks[1].clips[0].start) < 1e-12 &&
                       studio.timelineClipSelection.get(studio.editGeneration).size() == 2,
                   "group edge adjustment rejects an out-of-bounds clip without changing the "
                   "selection");
-            studio.keyPressed(juce::KeyPress(juce::KeyPress::F6Key));
+            studio.nudgeSelectedClipEdge(155);
             check(std::abs(studio.session.tracks[0].clips[0].start * carta::sessionRate - 1) <
                           1e-7 &&
                       std::abs(studio.session.tracks[1].clips[0].start * carta::sessionRate - 1) <
@@ -19301,7 +19303,7 @@ struct StudioComponentTests {
                   "extreme group trim offset is rejected");
             reset();
             studio.timelineClipSelection.toggle(studio.session, {1, 0}, studio.editGeneration);
-            studio.keyPressed(juce::KeyPress(juce::KeyPress::F7Key));
+            studio.nudgeSelectedClipEdge(156);
             check(std::abs((10 - studio.session.tracks[0].clips[0].duration) * carta::sessionRate -
                            1) < 1e-6 &&
                       std::abs((10 - studio.session.tracks[1].clips[0].duration) *
