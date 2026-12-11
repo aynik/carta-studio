@@ -1698,6 +1698,36 @@ bool trackIntersectsUnloadedPlaceholder(const Session& session, const MdTrack& t
     return false;
 }
 
+bool trackHasAudioProcessingEdits(const Session& session, const MdTrack& track) {
+    for (const auto& part : track.parts) {
+        if (part.endSample <= part.startSample) {
+            continue;
+        }
+        for (const auto& tr : session.tracks) {
+            const bool trackModified = std::abs(tr.gain - 1.0f) > 1.0e-4f ||
+                                       std::abs(tr.pan) > 1.0e-4f || tr.muted ||
+                                       !tr.routing.empty();
+            for (const auto& clip : tr.clips) {
+                if (!clip.audio || clip.audio->onDiscPlaceholder) {
+                    continue;
+                }
+                const auto cStart =
+                    static_cast<std::int64_t>(std::llround(clip.start * sessionRate));
+                const auto cEnd = static_cast<std::int64_t>(
+                    std::llround((clip.start + clip.duration) * sessionRate));
+                if (cEnd <= part.startSample || cStart >= part.endSample) {
+                    continue;
+                }
+                if (trackModified || std::abs(clip.gain - 1.0f) > 1.0e-4f ||
+                    clip.fadeIn > 1.0e-6 || clip.fadeOut > 1.0e-6) {
+                    return true;
+                }
+            }
+        }
+    }
+    return false;
+}
+
 } // namespace
 
 bool isHiMdTrackPreservedInPlace(const MdDisc& disc, const MdTrack& track, int* outSlot) {
@@ -2332,7 +2362,8 @@ bool recordHiMdDisc(const Session& session, const MdDisc& disc, const std::strin
     for (std::size_t idx = 0; idx < disc.tracks.size(); ++idx) {
         const auto& trk = disc.tracks[idx];
         int preservedSlot = 0;
-        if (isHiMdTrackPreservedInPlace(disc, trk, &preservedSlot)) {
+        const bool audioEdited = trackHasAudioProcessingEdits(session, trk);
+        if (!audioEdited && isHiMdTrackPreservedInPlace(disc, trk, &preservedSlot)) {
             if (!keptSlotMetaMap.count(preservedSlot)) {
                 HiMdBatchSlotMetaItem sm;
                 sm.slot = preservedSlot;
@@ -2350,7 +2381,8 @@ bool recordHiMdDisc(const Session& session, const MdDisc& disc, const std::strin
 
         std::int64_t sliceStartFrame = 0;
         std::int64_t sliceEndFrame = -1;
-        if (isHiMdTrackInPlaceSlice(disc, trk, &preservedSlot, &sliceStartFrame, &sliceEndFrame)) {
+        if (!audioEdited &&
+            isHiMdTrackInPlaceSlice(disc, trk, &preservedSlot, &sliceStartFrame, &sliceEndFrame)) {
             const std::string key = effectiveMdAudioId(trk);
             auto it = sliceIdByKey.find(key);
             if (it == sliceIdByKey.end()) {

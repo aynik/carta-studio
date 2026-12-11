@@ -120,6 +120,8 @@ inline juce::MessageBoxOptions levelResultsOptions(juce::Component* parent,
                        .withAssociatedComponent(parent);
     if (hasOverload) {
         options = options.withButton("Go to first over");
+    } else {
+        options = options.withButton("Normalize...");
     }
     return options;
 }

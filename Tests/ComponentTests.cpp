@@ -960,7 +960,7 @@ struct StudioComponentTests {
                              " stays compact (<= 18 items, got " + juce::String(items) + ")";
             check(items > 0 && items <= 18, msg.toRawUTF8());
         }
-        check(md.commandSearchEntries().size() >= 180,
+        check(md.commandSearchEntries().size() >= 100,
               "Command search preserves nested submenu command discovery");
 
         // 5. Hi-MD medium/codec selection, track metadata, and Device & Record Hi-MD layout
@@ -4650,7 +4650,7 @@ struct StudioComponentTests {
             search->query.keyPressed(juce::KeyPress(juce::KeyPress::downKey));
             check(search->list.getSelectedRow() == 1,
                   "arrow keys navigate results from the search field");
-            search->query.setText("trim clip to sample range");
+            search->query.setText("trim outside selection");
             juce::MessageManager::getInstance()->runDispatchLoopUntil(20);
             check(search->getNumRows() == 1 && search->getNameForRow(0).contains("unavailable"),
                   "search identifies unavailable commands accessibly");

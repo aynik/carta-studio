@@ -234,6 +234,8 @@ constexpr int fadeOutSCurve = 396;
 constexpr int fadeOutExponential = 397;
 constexpr int clipAmplify = 398;
 constexpr int clipNormalize = 399;
+constexpr int layerNormalize = 400;
+constexpr int masterNormalize = 401;
 constexpr int clipContextSplitAtPointer = 9000;
 constexpr int clipContextDownloadAudio = 9001;
 constexpr int clipContextDownloadAllAudio = 9002;
@@ -736,6 +738,7 @@ bool Studio::showTrackContextMenu(const juce::MouseEvent& event) {
                     state.view == carta::TrackView::combined);
     menu.addSubMenu("Layer View", display);
     menu.addItem(MenuId::layerGainBalance, "Gain and Balance...");
+    menu.addItem(MenuId::layerNormalize, "Normalize Layer...", !state.clips.empty());
     menu.addItem(MenuId::layerChannelRouting, "Channel Routing...",
                  carta::maxTrackChannels(state) > 0);
     menu.addSeparator();
@@ -801,22 +804,21 @@ bool Studio::showSelectionContextMenu(const juce::MouseEvent& event) {
     const auto revision = editGeneration;
     const int capturedTrack = selectedTrack;
     const auto capturedTracks = selectedTimelineTracks();
-    const bool hasFocusedTrack =
-        capturedTrack >= 0 && capturedTrack < static_cast<int>(session.tracks.size());
 
     juce::PopupMenu menu;
     menu.addItem(MenuId::editCutSelection, "Cut");
     menu.addItem(MenuId::editCopySelection, "Copy");
     menu.addItem(MenuId::editDeleteSelection, "Delete");
-
-    juce::PopupMenu deleteRipple;
-    deleteRipple.addItem(MenuId::editRippleDeleteFocused, "Focused Layer", hasFocusedTrack);
-    deleteRipple.addItem(MenuId::editRippleDeleteSelected, "Selected Layers");
-    deleteRipple.addItem(MenuId::editRippleDeleteAll, "All Layers");
-    menu.addSubMenu("Delete and Close Gap", deleteRipple);
-
+    menu.addItem(MenuId::editRippleCutSelected, "Ripple Cut");
+    menu.addItem(MenuId::editRippleDeleteSelected, "Ripple Delete");
+    menu.addItem(MenuId::editInsertGapSelected, "Insert Gap");
+    menu.addSeparator();
     menu.addItem(MenuId::editTrimOutsideSelection, "Trim Outside Selection");
     menu.addItem(MenuId::editSplit, "Split at Boundaries");
+    menu.addSeparator();
+    menu.addItem(MenuId::clipAmplify, "Amplify...");
+    menu.addItem(MenuId::clipNormalize, "Normalize...");
+    menu.addItem(MenuId::analyzeSelLevelsFull, "Analyze Selection Levels...", !activeLevelAnalysis);
     menu.addSeparator();
     menu.addItem(MenuId::transportPlaySelFull, "Play Selection");
     menu.addItem(MenuId::transportLoopSelFull, "Loop Selection");
@@ -877,6 +879,8 @@ juce::PopupMenu Studio::selectedClipContextMenu() const {
     group.addItem(MenuId::selectedClipsUngroup, "Ungroup selected clips", selected);
     group.addItem(MenuId::selectedClipsJoin, "Join compatible clips", count >= 2);
     group.addItem(MenuId::selectedClipsGainFades, "Set gain and fades...", selected);
+    group.addItem(MenuId::clipAmplify, "Amplify...", selected);
+    group.addItem(MenuId::clipNormalize, "Normalize...", selected);
     addFadeShapeMenus(group, selected);
     group.addItem(MenuId::selectedClipsCrossfadePair, "Linear crossfade selected pair", count == 2);
     group.addItem(MenuId::previewCrossfadePair, "Preview crossfade selected pair", count == 2);
@@ -1062,6 +1066,8 @@ void Studio::showClipContextMenu(const juce::MouseEvent& event) {
 
     menu.addSeparator();
     menu.addItem(MenuId::clipGainAndFades, "Gain and Fades...");
+    menu.addItem(MenuId::clipAmplify, "Amplify...");
+    menu.addItem(MenuId::clipNormalize, "Normalize...");
     menu.addItem(MenuId::clipCrossfadeTrack, "Crossfade Overlap");
     menu.addSeparator();
     menu.addItem(MenuId::transportPlayClip, "Play Clip");
@@ -1357,10 +1363,10 @@ juce::PopupMenu Studio::getMenuForIndex(int index, const juce::String&) {
         exportMenu.addItem(MenuId::fileExportMdReviewWav, "Export MiniDisc review WAV...",
                            !session.mdDisc.tracks.empty());
         exportMenu.addSeparator();
-        exportMenu.addItem(MenuId::fileExportSelWavFull, "Export time selection WAV (full mix)...",
+        exportMenu.addItem(MenuId::fileExportSelWavFull, "Export selection mix WAV...",
                            timeSelection.hasRange());
         exportMenu.addItem(MenuId::fileExportSelWavLayers,
-                           "Export time selection WAV (selected layers)...",
+                           "Export selected layers WAV...",
                            timeSelection.hasRange());
         exportMenu.addItem(MenuId::fileExportSelectedClipWav, "Export selected clip WAV...",
                            validSelection());
@@ -1395,26 +1401,6 @@ juce::PopupMenu Studio::getMenuForIndex(int index, const juce::String&) {
     }
 
     if (index == MenuBarIndex::edit) {
-        const bool hasClips = !timelineClipSelection.get(editGeneration).empty();
-        const bool hasRows =
-            !selectedTimelineTracks().empty() || timeSelection.hasRange() ||
-            (selectedTrack >= 0 && selectedTrack < static_cast<int>(session.tracks.size()));
-        const bool hasTrackScope =
-            timeSelection.hasRange() ||
-            (selectedTrack >= 0 && selectedTrack < static_cast<int>(session.tracks.size()));
-        const bool point = timeSelection.hasPoint() &&
-                           timeSelection.firstTrack < static_cast<int>(session.tracks.size());
-        const bool clipSelected = validSelection();
-        const bool hasTime = timeSelection.hasRange();
-        const bool hasMarker =
-            selectedMarker >= 0 && selectedMarker < static_cast<int>(session.markers.size());
-        const bool canAdjustEdge = clipSelected || hasClips;
-        const bool range = timeSelection.hasRange();
-        const bool hasScope = range || (selectedTrack >= 0 &&
-                                        selectedTrack < static_cast<int>(session.tracks.size()));
-        const bool trackSelected =
-            selectedTrack >= 0 && selectedTrack < static_cast<int>(session.tracks.size());
-
         m.addCommandItem(&commandManager, MenuId::editUndo,
                          editHistory.canUndo() ? "Undo " + editHistory.undoAction()
                                                : juce::String("Undo"));
@@ -1451,393 +1437,38 @@ juce::PopupMenu Studio::getMenuForIndex(int index, const juce::String&) {
         m.addSubMenu("History", historyRoot, hasHistoryEntries);
         m.addSeparator();
 
-        m.addCommandItem(&commandManager, MenuId::editCutSelection,
-                         selectedTimelineTracks().empty()
-                             ? "Cut selection (leave gap)"
-                             : "Cut time on independent layers (leave gap)");
-        m.addCommandItem(&commandManager, MenuId::editCopySelection,
-                         selectedTimelineTracks().empty() ? "Copy selection"
-                                                          : "Copy time on independent layers");
-        m.addCommandItem(&commandManager, MenuId::editPasteOverlap, "Paste at playhead (overlap)");
-        m.addItem(MenuId::editDeleteSelection,
-                  selectedTimelineTracks().empty()
-                      ? "Delete selection (leave gap)"
-                      : "Delete time on independent layers (leave gap)",
-                  timeSelection.hasRange());
-
-        juce::PopupMenu pasteRippleMenu;
-        pasteRippleMenu.addItem(MenuId::editPasteReplace, "Paste at playhead (replace destination)",
-                                !clipboard.empty());
-        pasteRippleMenu.addItem(MenuId::editPasteInsertDest,
-                                "Paste and insert time (destination layers)", !clipboard.empty());
-        pasteRippleMenu.addItem(MenuId::editPasteInsertAll,
-                                "Paste and insert time (all layers and markers)",
-                                !clipboard.empty());
-        pasteRippleMenu.addSeparator();
-        pasteRippleMenu.addCommandItem(&commandManager, MenuId::editDuplicateSelectionAfter,
-                                       "Duplicate selection after end (overlap)");
-        pasteRippleMenu.addItem(MenuId::editTrimOutsideSelection,
-                                selectedTimelineTracks().empty()
-                                    ? "Trim outside selection (selected layers)"
-                                    : "Trim outside selection (independent layers)",
-                                timeSelection.hasRange());
-        pasteRippleMenu.addItem(MenuId::editMoveSelection, "Move selection to time and layer...",
-                                timeSelection.hasRange());
-        pasteRippleMenu.addItem(MenuId::editSplitSelToNewLayers, "Split selection to new layers",
-                                timeSelection.hasRange());
-        pasteRippleMenu.addSeparator();
-
-        juce::PopupMenu cutRipple;
-        cutRipple.addItem(MenuId::editRippleCutFocused, "Focused layer",
-                          timeSelection.hasRange() && selectedTrack >= 0 &&
-                              selectedTrack < static_cast<int>(session.tracks.size()));
-        cutRipple.addItem(MenuId::editRippleCutSelected, "Selected layers",
-                          timeSelection.hasRange());
-        cutRipple.addItem(MenuId::editRippleCutAll, "All layers and markers",
-                          timeSelection.hasRange());
-        pasteRippleMenu.addSubMenu("Cut and close gap", cutRipple, timeSelection.hasRange());
-
-        juce::PopupMenu deleteRipple;
-        deleteRipple.addItem(MenuId::editRippleDeleteFocused, "Focused layer",
-                             timeSelection.hasRange() && selectedTrack >= 0 &&
-                                 selectedTrack < static_cast<int>(session.tracks.size()));
-        deleteRipple.addItem(MenuId::editRippleDeleteSelected, "Selected layers",
-                             timeSelection.hasRange());
-        deleteRipple.addItem(MenuId::editRippleDeleteAll,
-                             "All layers and markers", timeSelection.hasRange());
-        pasteRippleMenu.addSubMenu("Delete and close gap", deleteRipple, timeSelection.hasRange());
-
-        juce::PopupMenu insertRipple;
-        insertRipple.addItem(MenuId::editInsertGapFocused, "Focused layer",
-                             timeSelection.hasRange() && selectedTrack >= 0 &&
-                                 selectedTrack < static_cast<int>(session.tracks.size()));
-        insertRipple.addItem(MenuId::editInsertGapSelected, "Selected layers",
-                             timeSelection.hasRange());
-        insertRipple.addItem(MenuId::editInsertGapAll, "All layers and markers",
-                             timeSelection.hasRange());
-        pasteRippleMenu.addSubMenu("Insert selection-length gap", insertRipple,
-                                   timeSelection.hasRange());
-        m.addSubMenu("Ripple", pasteRippleMenu);
+        m.addCommandItem(&commandManager, MenuId::editCutSelection, "Cut");
+        m.addCommandItem(&commandManager, MenuId::editCopySelection, "Copy");
+        m.addCommandItem(&commandManager, MenuId::editPasteOverlap, "Paste");
+        juce::PopupMenu pasteSpecial;
+        pasteSpecial.addItem(MenuId::editPasteReplace, "Replace at playhead", !clipboard.empty());
+        pasteSpecial.addItem(MenuId::editPasteInsertDest, "Insert on selected layers",
+                             !clipboard.empty());
+        pasteSpecial.addItem(MenuId::editPasteInsertAll, "Insert on all layers",
+                             !clipboard.empty());
+        pasteSpecial.addSeparator();
+        pasteSpecial.addCommandItem(&commandManager, MenuId::editDuplicateSelectionAfter,
+                                    "Duplicate selection after end");
+        m.addSubMenu("Paste special", pasteSpecial, !clipboard.empty() || timeSelection.hasRange());
+        m.addItem(MenuId::editDeleteSelection, "Delete", timeSelection.hasRange());
+        m.addItem(MenuId::editRippleCutSelected, "Ripple cut", timeSelection.hasRange());
+        m.addItem(MenuId::editRippleDeleteSelected, "Ripple delete", timeSelection.hasRange());
         m.addSeparator();
 
-        m.addCommandItem(&commandManager, MenuId::editSelectAll, "Select all audio");
-        m.addItem(MenuId::editDeselectAll, "Deselect all", hasAnyAudioSelection());
-
-        juce::PopupMenu selectionRoot;
-        selectionRoot.addItem(MenuId::editSetTimeSelection, "Set time selection...",
-                              !session.tracks.empty());
-        selectionRoot.addItem(MenuId::editMarkInAtPlayhead, "Mark selection in at playhead",
-                              !session.tracks.empty());
-        selectionRoot.addItem(MenuId::editMarkOutAtPlayhead, "Mark selection out at playhead",
-                              liveInPresent && liveInGeneration == editGeneration);
-        selectionRoot.addSeparator();
-
-        juce::PopupMenu selection;
-        selection.addItem(MenuId::editSetSelectionStartLength, "Set selection start and length...");
-        selection.addItem(MenuId::editFindZeroCrossingsAny,
-                          juce::String::fromUTF8("Find quiet zero crossings (±10 ms)"),
-                          timeSelection.hasRange() && !activeLevelAnalysis);
-        selection.addItem(
-            MenuId::editFindZeroCrossingsCommon,
-            juce::String::fromUTF8("Find common output-channel zero crossings (±10 ms)"),
-            timeSelection.hasRange() && !activeLevelAnalysis);
-        selection.addSeparator();
-        selection.addItem(MenuId::editSelectMasterTrackAll, "Master track at playhead (all layers)",
-                          session.length() > 0);
-        selection.addItem(MenuId::editToBoundaryMasterStart,
-                          "Playhead to master start (all layers)", session.length() > 0);
-        selection.addItem(MenuId::editToBoundaryMasterEnd, "Playhead to master end (all layers)",
-                          session.length() > 0);
-        selection.addItem(MenuId::editToBoundaryPrevMarker,
-                          "Playhead to previous marker (all layers)", session.length() > 0);
-        selection.addItem(MenuId::editToBoundaryNextMarker, "Playhead to next marker (all layers)",
-                          session.length() > 0);
-        selection.addItem(MenuId::editToBoundaryPrevClip,
-                          "Playhead to previous clip edge (all layers)", session.length() > 0);
-        selection.addItem(MenuId::editToBoundaryNextClip, "Playhead to next clip edge (all layers)",
-                          session.length() > 0);
-
-        juce::PopupMenu scoped;
-        scoped.addItem(MenuId::editSelectMasterTrackScoped, "Master track at playhead",
-                       hasScope && session.length() > 0);
-        scoped.addSeparator();
-        scoped.addItem(MenuId::editScopedToMasterStart, "Playhead to master start",
-                       hasScope && session.length() > 0);
-        scoped.addItem(MenuId::editScopedToMasterEnd, "Playhead to master end",
-                       hasScope && session.length() > 0);
-        scoped.addItem(MenuId::editScopedToPrevMarker, "Playhead to previous marker",
-                       hasScope && session.length() > 0);
-        scoped.addItem(MenuId::editScopedToNextMarker, "Playhead to next marker",
-                       hasScope && session.length() > 0);
-        scoped.addItem(MenuId::editScopedToPrevClip, "Playhead to previous clip edge",
-                       hasScope && session.length() > 0);
-        scoped.addItem(MenuId::editScopedToNextClip, "Playhead to next clip edge",
-                       hasScope && session.length() > 0);
-        selection.addSubMenu("Select on selected layers", scoped, hasScope && session.length() > 0);
-
-        selection.addSeparator();
-        selection.addItem(MenuId::selExtendLeft, "Extend focus left one sample",
-                          range || trackSelected);
-        selection.addItem(MenuId::selExtendRight, "Extend focus right one sample",
-                          range || trackSelected);
-        selection.addItem(MenuId::selExtendUp, "Extend selection up", range);
-        selection.addItem(MenuId::selExtendDown, "Extend selection down", range);
-        selection.addSeparator();
-        selection.addItem(MenuId::editRememberSelection, "Remember time selection", range);
-        selection.addItem(
-            MenuId::editRestoreSelection, "Restore remembered selection",
-            selectionMemory.canRestore(static_cast<int>(session.tracks.size()), editGeneration));
-        selection.addItem(MenuId::editClearRememberedSelection, "Clear remembered selection",
-                          selectionMemory.present);
-        selection.addSeparator();
-        selection.addItem(MenuId::selStartEarlier,
-                          "Start one sample earlier", range);
-        selection.addItem(MenuId::selStartLater,
-                          "Start one sample later", range);
-        selection.addItem(MenuId::selEndEarlier, "End one sample earlier", range);
-        selection.addItem(MenuId::selEndLater, "End one sample later", range);
-        selection.addItem(MenuId::selMoveEarlier, "Move one sample earlier",
-                          range);
-        selection.addItem(MenuId::selMoveLater, "Move one sample later",
-                          range);
-        selectionRoot.addSubMenu("Adjust time selection", selection, !session.tracks.empty());
-
-        juce::PopupMenu pointMenu;
-        pointMenu.addItem(MenuId::editPointSetAtPlayhead, "Set point at playhead",
-                          selectedTrack >= 0 &&
-                              selectedTrack < static_cast<int>(session.tracks.size()));
-        pointMenu.addItem(MenuId::editPointNudgeLeft, "Move left one sample", point);
-        pointMenu.addItem(MenuId::editPointNudgeRight, "Move right one sample", point);
-        pointMenu.addSeparator();
-
-        juce::PopupMenu pointNav;
-        pointNav.addItem(MenuId::editPointNavMasterStart, "Master start", point);
-        pointNav.addItem(MenuId::editPointNavMasterEnd, "Master end", point);
-        pointNav.addSeparator();
-        pointNav.addItem(MenuId::editPointNavPrevMarker, "Previous marker", point);
-        pointNav.addItem(MenuId::editPointNavNextMarker, "Next marker", point);
-        pointNav.addSeparator();
-        pointNav.addItem(MenuId::editPointNavPrevClipLayer, "Previous clip boundary",
-                         point);
-        pointNav.addItem(MenuId::editPointNavNextClipLayer, "Next clip boundary", point);
-        pointNav.addItem(MenuId::editPointNavPrevClipAny,
-                         "Previous clip boundary on any layer", point);
-        pointNav.addItem(MenuId::editPointNavNextClipAny,
-                         "Next clip boundary on any layer", point);
-        pointMenu.addSubMenu("Move to boundary", pointNav, point);
-        pointMenu.addSeparator();
-
-        juce::PopupMenu pointRange;
-        pointRange.addItem(MenuId::editPointSelectMasterStart, "Master start", point);
-        pointRange.addItem(MenuId::editPointSelectMasterEnd, "Master end", point);
-        pointRange.addSeparator();
-        pointRange.addItem(MenuId::editPointSelectPrevMarker, "Previous marker", point);
-        pointRange.addItem(MenuId::editPointSelectNextMarker, "Next marker", point);
-        pointRange.addSeparator();
-        pointRange.addItem(MenuId::editPointSelectPrevClipLayer,
-                           "Previous clip boundary on this layer", point);
-        pointRange.addItem(MenuId::editPointSelectNextClipLayer, "Next clip boundary on this layer",
-                           point);
-        pointRange.addItem(MenuId::editPointSelectPrevClipAny,
-                           "Previous clip boundary on any layer", point);
-        pointRange.addItem(MenuId::editPointSelectNextClipAny, "Next clip boundary on any layer",
-                           point);
-        pointMenu.addSubMenu("Select time to boundary", pointRange, point);
-        pointMenu.addItem(MenuId::editPointSelectGapLayer, "Select clip gap on point layer",
-                          point);
-        pointMenu.addItem(MenuId::editPointSelectGapIndependent,
-                          "Select common clip gap on independently selected layers",
-                          point && !selectedTimelineTracks().empty());
-        pointMenu.addItem(MenuId::editPointSelectGapAll, "Select common clip gap on all layers",
-                          point);
-        pointMenu.addSeparator();
-        pointMenu.addItem(MenuId::editPointPasteOverlap, "Paste overlap",
-                          point && !clipboard.empty());
-        pointMenu.addItem(MenuId::editPointPasteReplace, "Paste replacing audio",
-                          point && !clipboard.empty());
-        pointMenu.addItem(MenuId::editPointPasteInsertDest,
-                          "Paste and insert on destination layers", point && !clipboard.empty());
-        pointMenu.addItem(MenuId::editPointPasteInsertAll, "Paste and insert on all layers",
-                          point && !clipboard.empty());
-        selectionRoot.addSubMenu(
-            "Edit point", pointMenu,
-            point ||
-                (selectedTrack >= 0 && selectedTrack < static_cast<int>(session.tracks.size())));
-        m.addSubMenu("Selection", selectionRoot);
-
         m.addCommandItem(&commandManager, MenuId::editSplit,
-                         timeSelection.hasRange()
-                             ? (selectedTimelineTracks().empty()
-                                    ? "Split at selection boundaries"
-                                    : "Split independent layers at selection boundaries")
-                             : (selectedClip < 0 && timeSelection.hasPoint()
-                                    ? "Split layer at edit point"
-                                    : "Split at playhead"));
+                         timeSelection.hasRange() ? "Split at selection" : "Split at playhead");
+        m.addCommandItem(&commandManager, MenuId::editDuplicateClip, "Duplicate");
+        m.addItem(MenuId::editTrimOutsideSelection, "Trim outside selection",
+                  timeSelection.hasRange());
+        m.addSeparator();
 
-        juce::PopupMenu clipMenu;
-        clipMenu.addCommandItem(&commandManager, MenuId::editDuplicateClip,
-                                "Duplicate selected clip");
-        clipMenu.addItem(MenuId::editDeleteClip, "Delete selected clip");
-        clipMenu.addItem(MenuId::clipRename,
-                         selectedMarker >= 0 ? "Rename selected clip..."
-                                             : "Rename selected clip...",
-                         validSelection());
-        clipMenu.addItem(MenuId::clipJoinNext, "Join selected clip with next", validSelection());
-        juce::PopupMenu splitTracks;
-        splitTracks.addItem(MenuId::clipSplitSelectedLayers, "Selected layers", hasTrackScope);
-        splitTracks.addItem(MenuId::clipSplitAllLayers, "All layers", !session.tracks.empty());
-        clipMenu.addSubMenu("Split clips at playhead", splitTracks,
-                            hasTrackScope || !session.tracks.empty());
-        clipMenu.addSeparator();
-        clipMenu.addItem(MenuId::clipMoveToSample, "Move clip to sample...", validSelection());
-        clipMenu.addItem(MenuId::clipTrimToSamples, "Trim clip to sample range...",
-                         validSelection());
-        clipMenu.addItem(MenuId::clipSlip, "Slip clip source audio...", validSelection());
-        clipMenu.addItem(MenuId::clipNudgeLeft, "Nudge clip left one sample",
-                         validSelection());
-        clipMenu.addItem(MenuId::clipNudgeRight, "Nudge clip right one sample",
-                         validSelection());
+        m.addItem(MenuId::clipAmplify, "Amplify...", !session.tracks.empty());
+        m.addItem(MenuId::clipNormalize, "Normalize...", !session.tracks.empty());
+        m.addSeparator();
 
-        juce::PopupMenu align;
-        align.addItem(MenuId::clipAlignStartPlayhead, "Clip start to playhead", clipSelected);
-        align.addItem(MenuId::clipAlignEndPlayhead, "Clip end to playhead", clipSelected);
-        align.addSeparator();
-        align.addItem(MenuId::clipAlignStartSelStart, "Clip start to selection start",
-                      clipSelected && hasTime);
-        align.addItem(MenuId::clipAlignStartSelEnd, "Clip start to selection end",
-                      clipSelected && hasTime);
-        align.addItem(MenuId::clipAlignEndSelStart, "Clip end to selection start",
-                      clipSelected && hasTime);
-        align.addItem(MenuId::clipAlignEndSelEnd, "Clip end to selection end",
-                      clipSelected && hasTime);
-        align.addSeparator();
-        align.addItem(MenuId::clipAlignStartMarker, "Clip start to selected marker",
-                      clipSelected && hasMarker);
-        align.addItem(MenuId::clipAlignEndMarker, "Clip end to selected marker",
-                      clipSelected && hasMarker);
-        align.addSeparator();
-        align.addItem(MenuId::clipAlignStartPrevEdge, "Clip start to previous clip edge",
-                      clipSelected);
-        align.addItem(MenuId::clipAlignStartNextEdge, "Clip start to next clip edge", clipSelected);
-        align.addItem(MenuId::clipAlignEndPrevEdge, "Clip end to previous clip edge", clipSelected);
-        align.addItem(MenuId::clipAlignEndNextEdge, "Clip end to next clip edge", clipSelected);
-        clipMenu.addSubMenu("Align selected clip", align, clipSelected);
-
-        juce::PopupMenu trimEdge;
-        trimEdge.addItem(MenuId::clipNudgeStartEarlier, "Start earlier one sample",
-                         canAdjustEdge);
-        trimEdge.addItem(MenuId::clipNudgeStartLater, "Start later one sample", canAdjustEdge);
-        trimEdge.addItem(MenuId::clipNudgeEndEarlier, "End earlier one sample", canAdjustEdge);
-        trimEdge.addItem(MenuId::clipNudgeEndLater, "End later one sample", canAdjustEdge);
-        clipMenu.addSubMenu(hasClips ? "Adjust selected clip edges" : "Adjust clip edge", trimEdge,
-                            canAdjustEdge);
-
-        juce::PopupMenu clipPortion;
-        clipPortion.addItem(MenuId::clipSelectVisiblePortion, "Visible portion", validSelection());
-        clipPortion.addItem(MenuId::clipSelectBeforePlayhead, "Before playhead", validSelection());
-        clipPortion.addItem(MenuId::clipSelectAfterPlayhead, "After playhead", validSelection());
-        clipMenu.addSubMenu("Select portion of focused clip", clipPortion, validSelection());
-        clipMenu.addItem(MenuId::clipSelectTime, "Select time occupied by selected clip",
-                         validSelection());
-        clipMenu.addSeparator();
-        clipMenu.addItem(MenuId::clipGainAndFades, "Clip gain and fades...", validSelection());
-        addFadeShapeMenus(clipMenu, validSelection() || hasClips);
-        clipMenu.addItem(MenuId::clipCrossfadeTrack, "Linear crossfade with overlapping clip",
-                         validSelection());
-        clipMenu.addItem(MenuId::clipCrossfadeAcrossTracks,
-                         "Linear crossfade with clip on another layer", validSelection());
-        clipMenu.addItem(MenuId::clipAmplify, "Amplify...", !session.tracks.empty());
-        clipMenu.addItem(MenuId::clipNormalize, "Normalize...", !session.tracks.empty());
-        m.addSubMenu("Clip", clipMenu, true);
-
-        juce::PopupMenu selectedClipsMenu;
-        selectedClipsMenu.addItem(MenuId::selectClipsAllLayers, "Select all clips on all layers",
-                                  !session.tracks.empty());
-        selectedClipsMenu.addItem(MenuId::selectClipsSelectedLayers,
-                                  "Select all clips on selected layers", hasRows);
-        selectedClipsMenu.addItem(MenuId::selectClipsInTimeSel,
-                                  "Select clips intersecting time selection",
-                                  timeSelection.hasRange());
-        selectedClipsMenu.addItem(MenuId::selectClipsFocusedSourceAll,
-                                  "Select clips using focused source", validSelection());
-        selectedClipsMenu.addItem(MenuId::selectClipsFocusedSourceLayers,
-                                  "Select focused source on selected layers",
-                                  validSelection() && hasRows);
-        selectedClipsMenu.addItem(MenuId::selectClipsFocusedSourceTime,
-                                  "Select focused source in time selection",
-                                  validSelection() && timeSelection.hasRange());
-        selectedClipsMenu.addItem(MenuId::clipFindSilence, "Find silence in focused clip...",
-                                  validSelection() && !activeLevelAnalysis &&
-                                      pendingImports.empty());
-        selectedClipsMenu.addItem(MenuId::selectedClipsSelectSpan,
-                                  "Select time spanned by selected clips", hasClips);
-        selectedClipsMenu.addSeparator();
-        selectedClipsMenu.addItem(MenuId::clipToggleSelection, "Toggle focused clip",
-                                  validSelection());
-        selectedClipsMenu.addSeparator();
-        selectedClipsMenu.addItem(MenuId::selectedClipsGroup, "Group selected clips",
-                                  timelineClipSelection.get(editGeneration).size() >= 2);
-        selectedClipsMenu.addItem(MenuId::selectedClipsUngroup, "Ungroup selected clips",
-                                  hasClips || validSelection());
-        selectedClipsMenu.addSeparator();
-        selectedClipsMenu.addItem(MenuId::selectedClipsCopy, "Copy clips", hasClips);
-        selectedClipsMenu.addItem(MenuId::selectedClipsCut, "Cut clips", hasClips);
-        selectedClipsMenu.addItem(MenuId::selectedClipsDelete, "Delete clips", hasClips);
-        selectedClipsMenu.addItem(MenuId::selectedClipsDuplicate,
-                                  "Duplicate clips after span", hasClips);
-        selectedClipsMenu.addItem(MenuId::selectedClipsSplit,
-                                  "Split clips at playhead", hasClips);
-        selectedClipsMenu.addItem(MenuId::selectedClipsMove, "Move clips...", hasClips);
-        selectedClipsMenu.addItem(MenuId::selectedClipsJoin, "Join compatible selected clips",
-                                  timelineClipSelection.get(editGeneration).size() >= 2);
-        selectedClipsMenu.addItem(MenuId::layerRenderSelectedClips,
-                                  "Render selected clips to new layer...",
-                                  hasClips && !activeExport && pendingImports.empty());
-        selectedClipsMenu.addItem(MenuId::layerConsolidateClips,
-                                  "Consolidate clips on one layer...",
-                                  hasClips && !activeExport && pendingImports.empty());
-        selectedClipsMenu.addItem(MenuId::layerConsolidateAllowRouting,
-                                  "Consolidate allowing routing changes...",
-                                  hasClips && !activeExport && pendingImports.empty());
-        selectedClipsMenu.addItem(MenuId::selectedClipsZoom, "Zoom to selected clips",
-                                  hasClips);
-        selectedClipsMenu.addItem(MenuId::selectedClipsGainFades, "Set gain and fades...",
-                                  hasClips);
-        addFadeShapeMenus(selectedClipsMenu, hasClips);
-        selectedClipsMenu.addItem(MenuId::selectedClipsSlip, "Slip source audio...", hasClips);
-        selectedClipsMenu.addItem(MenuId::selectedClipsCrossfadePair,
-                                  "Linear crossfade selected pair",
-                                  timelineClipSelection.get(editGeneration).size() == 2);
-
-        juce::PopupMenu selectedEdges;
-        selectedEdges.addItem(MenuId::clipNudgeStartEarlier, "Start earlier one sample",
-                              hasClips);
-        selectedEdges.addItem(MenuId::clipNudgeStartLater, "Start later one sample", hasClips);
-        selectedEdges.addItem(MenuId::clipNudgeEndEarlier, "End earlier one sample", hasClips);
-        selectedEdges.addItem(MenuId::clipNudgeEndLater, "End later one sample", hasClips);
-        selectedEdges.addSeparator();
-        selectedEdges.addItem(MenuId::selectedClipsMoveStarts, "Move starts by samples...",
-                              hasClips);
-        selectedEdges.addItem(MenuId::selectedClipsMoveEnds, "Move ends by samples...", hasClips);
-        selectedEdges.addSeparator();
-        selectedEdges.addItem(MenuId::selectedClipsTrimStartsPlayhead, "Trim starts using playhead",
-                              hasClips);
-        selectedEdges.addItem(MenuId::selectedClipsTrimEndsPlayhead, "Trim ends using playhead",
-                              hasClips);
-        selectedClipsMenu.addSubMenu("Adjust selected clip edges", selectedEdges, hasClips);
-
-        selectedClipsMenu.addItem(MenuId::selectedClipsNudgeLeft,
-                                  "Nudge clips left one sample", hasClips);
-        selectedClipsMenu.addItem(MenuId::selectedClipsNudgeRight,
-                                  "Nudge clips right one sample", hasClips);
-        selectedClipsMenu.addItem(MenuId::selectedClipsSequence, "Sequence clips by start time",
-                                  timelineClipSelection.get(editGeneration).size() >= 2);
-        selectedClipsMenu.addItem(MenuId::selectedClipsDistribute,
-                                  "Distribute clips with equal gaps",
-                                  timelineClipSelection.get(editGeneration).size() >= 3);
-        selectedClipsMenu.addSeparator();
-        selectedClipsMenu.addItem(MenuId::selectedClipsClear, "Clear clip selection", hasClips);
-        m.addSubMenu("Selected Clips", selectedClipsMenu, hasClips || !session.tracks.empty());
+        m.addCommandItem(&commandManager, MenuId::editSelectAll, "Select all");
+        m.addItem(MenuId::editDeselectAll, "Deselect all", hasAnyAudioSelection());
+        m.addSeparator();
 
         juce::PopupMenu snappingMenu;
         snappingMenu.addItem(MenuId::snapOff, "Snap off", true, snapMode == 0);
@@ -1863,7 +1494,7 @@ juce::PopupMenu Studio::getMenuForIndex(int index, const juce::String&) {
         grid.addItem(MenuId::snapGridSamples1Sec, "1 second", true, snapGridSamples == 44100);
         grid.addSeparator();
         grid.addItem(MenuId::snapGridCustom,
-                     "Custom interval... (" + juce::String(snapGridSamples) + " samples)");
+                     "Custom interval...");
         snappingMenu.addSubMenu("Snap grid", grid);
         m.addSubMenu("Snapping", snappingMenu, true);
     }
@@ -1875,19 +1506,19 @@ juce::PopupMenu Studio::getMenuForIndex(int index, const juce::String&) {
         m.addSeparator();
 
         juce::PopupMenu playSelMenu;
-        playSelMenu.addItem(MenuId::transportPlaySelFull, "Play selection (full mix)",
+        playSelMenu.addItem(MenuId::transportPlaySelFull, "Play selection",
                             timeSelection.hasRange());
-        playSelMenu.addItem(MenuId::transportLoopSelFull, "Loop selection (full mix)",
+        playSelMenu.addItem(MenuId::transportLoopSelFull, "Loop selection",
                             timeSelection.hasRange());
         playSelMenu.addItem(MenuId::transportPlaySelContextFull,
-                            "Play selection with context (full mix)", timeSelection.hasRange());
+                            "Play selection with context", timeSelection.hasRange());
         playSelMenu.addSeparator();
-        playSelMenu.addItem(MenuId::transportPlaySelLayers, "Play selection (selected layers)",
+        playSelMenu.addItem(MenuId::transportPlaySelLayers, "Play selection on selected layers",
                             timeSelection.hasRange());
-        playSelMenu.addItem(MenuId::transportLoopSelLayers, "Loop selection (selected layers)",
+        playSelMenu.addItem(MenuId::transportLoopSelLayers, "Loop selection on selected layers",
                             timeSelection.hasRange());
         playSelMenu.addItem(MenuId::transportPlaySelContextLayers,
-                            "Play selection with context (selected layers)",
+                            "Play selection on selected layers with context",
                             timeSelection.hasRange());
         playSelMenu.addSeparator();
         playSelMenu.addItem(MenuId::transportPlayClip, "Play selected clip", validSelection());
@@ -1901,7 +1532,7 @@ juce::PopupMenu Studio::getMenuForIndex(int index, const juce::String&) {
         juce::PopupMenu loopMenu;
         loopMenu.addItem(MenuId::savedLoopSetFromSel, "Set loop region from selection",
                          timeSelection.hasRange());
-        loopMenu.addItem(MenuId::savedLoopPlay, "Loop saved region (full mix)",
+        loopMenu.addItem(MenuId::savedLoopPlay, "Loop saved region",
                          savedLoop.end > savedLoop.start &&
                              savedLoop.end <= carta::projectEndSample(session));
         loopMenu.addItem(MenuId::savedLoopClear, "Clear loop region",
@@ -2041,10 +1672,10 @@ juce::PopupMenu Studio::getMenuForIndex(int index, const juce::String&) {
 
         m.addSeparator();
         juce::PopupMenu ioMenu;
-        ioMenu.addItem(MenuId::markerImport, "Import markers (replace)...", session.length() > 0);
+        ioMenu.addItem(MenuId::markerImport, "Import and replace markers...", session.length() > 0);
         ioMenu.addItem(MenuId::markerExport, "Export markers...", session.length() > 0);
         ioMenu.addSeparator();
-        ioMenu.addItem(MenuId::markerImportAudacity, "Import Audacity point labels (replace)...",
+        ioMenu.addItem(MenuId::markerImportAudacity, "Import and replace Audacity point labels...",
                        session.length() > 0);
         ioMenu.addItem(MenuId::markerExportAudacity, "Export Audacity point labels...",
                        session.length() > 0);
@@ -2073,21 +1704,17 @@ juce::PopupMenu Studio::getMenuForIndex(int index, const juce::String&) {
         wavFormatMenu.addItem(MenuId::wavToggleEmbedMarkers, "Embed markers in WAV", true,
                               wavEmbedMarkers);
         m.addSubMenu("WAV Format", wavFormatMenu);
-
-        juce::PopupMenu analysisMenu;
-        analysisMenu.addItem(MenuId::analyzeMasterLevels, "Analyze master levels...",
-                             session.length() > 0 && !activeLevelAnalysis);
-        analysisMenu.addItem(MenuId::analyzeSelLevelsFull, "Analyze selection levels (full mix)...",
-                             timeSelection.hasRange() && !activeLevelAnalysis);
-        analysisMenu.addItem(MenuId::analyzeSelLevelsLayers,
-                             "Analyze selection levels (selected layers)...",
-                             timeSelection.hasRange() && !activeLevelAnalysis);
-        analysisMenu.addItem(MenuId::analyzeTrackAtPlayhead, "Analyze master track at playhead...",
-                             session.length() > 0 && !activeLevelAnalysis);
-        analysisMenu.addSeparator();
-        analysisMenu.addItem(MenuId::analyzeCancel, "Cancel audio analysis",
-                             activeLevelAnalysis && !activeLevelAnalysis->cancelled.load());
-        m.addSubMenu("Level Analysis", analysisMenu);
+        m.addSeparator();
+        m.addItem(MenuId::analyzeMasterLevels, "Analyze master levels...",
+                  session.length() > 0 && !activeLevelAnalysis);
+        m.addItem(MenuId::analyzeSelLevelsFull, "Analyze selection levels...",
+                  timeSelection.hasRange() && !activeLevelAnalysis);
+        m.addItem(MenuId::analyzeTrackAtPlayhead, "Analyze track at playhead...",
+                  session.length() > 0 && !activeLevelAnalysis);
+        m.addItem(MenuId::analyzeCancel, "Cancel audio analysis",
+                  activeLevelAnalysis && !activeLevelAnalysis->cancelled.load());
+        m.addSeparator();
+        m.addItem(MenuId::masterNormalize, "Normalize master...", session.length() > 0);
     }
 
     if (index == MenuBarIndex::view) {
@@ -2100,7 +1727,7 @@ juce::PopupMenu Studio::getMenuForIndex(int index, const juce::String&) {
 
         juce::PopupMenu waveMenu;
         juce::PopupMenu amplitude;
-        amplitude.addItem(MenuId::viewWaveZoom1x, utf8Str("1× (full scale)"), true,
+        amplitude.addItem(MenuId::viewWaveZoom1x, utf8Str("1×"), true,
                           waveformVerticalZoom == 1);
         amplitude.addItem(MenuId::viewWaveZoom2x, utf8Str("2×"), true, waveformVerticalZoom == 2);
         amplitude.addItem(MenuId::viewWaveZoom4x, utf8Str("4×"), true, waveformVerticalZoom == 4);
@@ -2110,7 +1737,7 @@ juce::PopupMenu Studio::getMenuForIndex(int index, const juce::String&) {
         juce::PopupMenu waveformScaleMenu;
         waveformScaleMenu.addItem(MenuId::viewWaveScaleLinear, "Linear amplitude", true,
                                   waveformScale == carta::WaveformScale::linear);
-        waveformScaleMenu.addItem(MenuId::viewWaveScaleDb, "Logarithmic dB (60 dB range)", true,
+        waveformScaleMenu.addItem(MenuId::viewWaveScaleDb, "Logarithmic dB", true,
                                   waveformScale == carta::WaveformScale::decibels);
         waveMenu.addSubMenu("Waveform scale", waveformScaleMenu);
         waveMenu.addSeparator();
@@ -2123,14 +1750,14 @@ juce::PopupMenu Studio::getMenuForIndex(int index, const juce::String&) {
 
         juce::PopupMenu specMenu;
         juce::PopupMenu resolution;
-        resolution.addItem(MenuId::viewSpectrumFft1024, "1024 samples (better time resolution)",
+        resolution.addItem(MenuId::viewSpectrumFft1024, "1024 samples",
                            true, spectrumFftOrder == 10);
         resolution.addItem(MenuId::viewSpectrumFft2048, "2048 samples", true,
                            spectrumFftOrder == 11);
         resolution.addItem(MenuId::viewSpectrumFft4096, "4096 samples", true,
                            spectrumFftOrder == 12);
         resolution.addItem(MenuId::viewSpectrumFft8192,
-                           "8192 samples (better frequency resolution)", true,
+                           "8192 samples", true,
                            spectrumFftOrder == 13);
         specMenu.addSubMenu("Spectrogram FFT size", resolution);
 
@@ -2152,13 +1779,13 @@ juce::PopupMenu Studio::getMenuForIndex(int index, const juce::String&) {
         specMenu.addSubMenu("Spectrogram level range", floors);
 
         juce::PopupMenu frequency;
-        frequency.addItem(MenuId::viewSpectrumBandFull, "Full range (20 Hz to Nyquist)", true,
+        frequency.addItem(MenuId::viewSpectrumBandFull, "Full range", true,
                           spectrumBand == carta::SpectrumBand::full);
-        frequency.addItem(MenuId::viewSpectrumBandBass, utf8Str("Bass (20 Hz–1 kHz)"), true,
+        frequency.addItem(MenuId::viewSpectrumBandBass, "Bass", true,
                           spectrumBand == carta::SpectrumBand::bass);
-        frequency.addItem(MenuId::viewSpectrumBandVoice, utf8Str("Voice (100 Hz–8 kHz)"), true,
+        frequency.addItem(MenuId::viewSpectrumBandVoice, "Voice", true,
                           spectrumBand == carta::SpectrumBand::voice);
-        frequency.addItem(MenuId::viewSpectrumBandTreble, "Treble (1 kHz to Nyquist)", true,
+        frequency.addItem(MenuId::viewSpectrumBandTreble, "Treble", true,
                           spectrumBand == carta::SpectrumBand::treble);
         frequency.addItem(MenuId::viewSpectrumCustomRange, "Custom frequency range...", true,
                           spectrumBand == carta::SpectrumBand::custom);
@@ -2224,13 +1851,6 @@ juce::PopupMenu Studio::getMenuForIndex(int index, const juce::String&) {
     if (index == MenuBarIndex::layer) {
         const bool valid =
             selectedTrack >= 0 && selectedTrack < static_cast<int>(session.tracks.size());
-        const bool selectedRows =
-            !selectedTimelineTracks().empty() ||
-            (timeSelection.hasRange()
-                 ? timeSelection.lastTrack < static_cast<int>(session.tracks.size())
-                 : valid);
-        const bool hasIndependent = !selectedTimelineTracks().empty();
-        const bool canEditIndependent = hasIndependent && timeSelection.hasRange();
         const auto view = valid ? session.tracks[static_cast<size_t>(selectedTrack)].view
                                 : carta::TrackView::useDefault;
 
@@ -2244,8 +1864,8 @@ juce::PopupMenu Studio::getMenuForIndex(int index, const juce::String&) {
         m.addItem(MenuId::layerSolo, "Solo focused layer", valid,
                   valid && session.tracks[static_cast<size_t>(selectedTrack)].solo);
         m.addItem(MenuId::layerGainBalance, "Gain and balance...", valid);
-        m.addItem(MenuId::layerEditMixList, "Edit or mix multiple layers...",
-                  !session.tracks.empty());
+        m.addItem(MenuId::layerNormalize, "Normalize layer...",
+                  valid && !session.tracks[static_cast<size_t>(selectedTrack)].clips.empty());
         m.addSeparator();
 
         juce::PopupMenu arrangeMenu;
@@ -2262,17 +1882,6 @@ juce::PopupMenu Studio::getMenuForIndex(int index, const juce::String&) {
                             !session.tracks.empty());
         arrangeMenu.addItem(MenuId::layerExpandAll, "Expand all layers", !session.tracks.empty());
         arrangeMenu.addSeparator();
-        arrangeMenu.addItem(MenuId::layerSetHeight, "Set layer height...", valid);
-        arrangeMenu.addItem(MenuId::layerHeightDecrease, "Decrease layer height",
-                            valid);
-        arrangeMenu.addItem(MenuId::layerHeightIncrease, "Increase layer height",
-                            valid);
-        arrangeMenu.addItem(
-            MenuId::layerChannelHeights, "Channel heights...",
-            valid &&
-                (carta::maxTrackChannels(session.tracks[static_cast<size_t>(selectedTrack)]) >= 2 ||
-                 !session.tracks[static_cast<size_t>(selectedTrack)].channelHeightWeights.empty()));
-        arrangeMenu.addSeparator();
 
         juce::PopupMenu display;
         display.addItem(MenuId::layerViewDefault, "Use default view", valid,
@@ -2286,30 +1895,6 @@ juce::PopupMenu Studio::getMenuForIndex(int index, const juce::String&) {
         arrangeMenu.addSubMenu("Layer view", display, valid);
         addTrackWaveformZoomMenu(arrangeMenu, selectedTrack);
         m.addSubMenu("Layout", arrangeMenu);
-
-        juce::PopupMenu navLayerMenu;
-        navLayerMenu.addItem(MenuId::layerBrowseNavigator, "Browse layers and clips...",
-                             !session.tracks.empty());
-        navLayerMenu.addSeparator();
-        navLayerMenu.addItem(MenuId::layerSelectPrev, "Select previous layer",
-                             !session.tracks.empty());
-        navLayerMenu.addItem(MenuId::layerSelectNext, "Select next layer",
-                             !session.tracks.empty());
-        navLayerMenu.addItem(MenuId::layerFocusPrev,
-                             "Focus previous layer without seeking",
-                             !session.tracks.empty());
-        navLayerMenu.addItem(MenuId::layerFocusNext, "Focus next layer without seeking",
-                             !session.tracks.empty());
-        navLayerMenu.addSeparator();
-        navLayerMenu.addItem(MenuId::layerSelectPrevClip,
-                             "Select previous clip on layer", valid);
-        navLayerMenu.addItem(MenuId::layerSelectNextClip, "Select next clip on layer",
-                             valid);
-        navLayerMenu.addItem(MenuId::layerFocusPrevClip,
-                             "Focus previous clip without seeking", valid);
-        navLayerMenu.addItem(MenuId::layerFocusNextClip,
-                             "Focus next clip without seeking", valid);
-        m.addSubMenu("Navigate", navLayerMenu);
 
         juce::PopupMenu routingMenu;
         const bool hasChannels =
@@ -2339,7 +1924,7 @@ juce::PopupMenu Studio::getMenuForIndex(int index, const juce::String&) {
             (!selectedTimelineTracks().empty() || timeSelection.hasRange() || valid) &&
                 session.length() > 0 && !activeExport && pendingImports.empty());
         renderMenu.addItem(MenuId::layerRenderStereoPair,
-                           "Render two mono layers as stereo (upper = left)...",
+                           "Render two mono layers as stereo...",
                            session.tracks.size() >= 2 && !activeExport && pendingImports.empty());
         renderMenu.addItem(
             MenuId::layerRenderSelectedClips, "Render selected clips to new layer...",
@@ -2348,45 +1933,6 @@ juce::PopupMenu Studio::getMenuForIndex(int index, const juce::String&) {
         m.addSubMenu("Bounce", renderMenu);
 
         juce::PopupMenu selSourcesMenu;
-        juce::PopupMenu rows;
-        rows.addItem(MenuId::layerRowsMute, "Mute selected rows", selectedRows);
-        rows.addItem(MenuId::layerRowsUnmute, "Unmute selected rows", selectedRows);
-        rows.addItem(MenuId::layerRowsSolo, "Solo selected rows", selectedRows);
-        rows.addItem(MenuId::layerRowsClearSolo, "Unsolo selected rows", selectedRows);
-        rows.addSeparator();
-        rows.addItem(MenuId::layerRowsSetGain, "Set gain of selected rows...", selectedRows);
-        rows.addItem(MenuId::layerRowsSetGainDb, "Set gain of selected rows in dB...",
-                     selectedRows);
-        rows.addItem(MenuId::layerRowsScaleGain, "Scale gain of selected rows...", selectedRows);
-        rows.addItem(MenuId::layerRowsAdjustGainDb, "Adjust gain of selected rows in dB...",
-                     selectedRows);
-        rows.addItem(MenuId::layerRowsSetBalance, "Set balance of selected rows...", selectedRows);
-        selSourcesMenu.addSubMenu("Selected rows", rows, selectedRows);
-
-        juce::PopupMenu independent;
-        independent.addItem(MenuId::layerToggleIndependent, "Toggle focused layer", valid);
-        independent.addItem(MenuId::layerSelectAllIndependent, "Select all layers",
-                            !session.tracks.empty());
-        independent.addItem(MenuId::layerClearIndependent, "Clear layer selection", hasIndependent);
-        independent.addSeparator();
-        independent.addItem(MenuId::layerIndMute, "Mute", hasIndependent);
-        independent.addItem(MenuId::layerIndUnmute, "Unmute", hasIndependent);
-        independent.addItem(MenuId::layerIndSolo, "Solo", hasIndependent);
-        independent.addItem(MenuId::layerIndClearSolo, "Clear solo", hasIndependent);
-        independent.addSeparator();
-        independent.addItem(MenuId::layerIndCopyTime, "Copy time", canEditIndependent);
-        independent.addItem(MenuId::layerIndCutGap, "Cut time (leave gap)", canEditIndependent);
-        independent.addItem(MenuId::layerIndCutClose, "Cut time and close gap", canEditIndependent);
-        independent.addItem(MenuId::layerIndDeleteGap, "Delete time (leave gap)",
-                            canEditIndependent);
-        independent.addItem(MenuId::layerIndDeleteClose, "Delete time and close gap",
-                            canEditIndependent);
-        independent.addItem(MenuId::layerIndInsertGap, "Insert selection-length gap",
-                            canEditIndependent);
-        independent.addItem(MenuId::layerIndPreviewClose, "Preview closing gap",
-                            canEditIndependent);
-        selSourcesMenu.addSubMenu("Independent layers", independent, !session.tracks.empty());
-        selSourcesMenu.addSeparator();
         selSourcesMenu.addItem(MenuId::layerSourceInfo, "Source information...", valid);
         selSourcesMenu.addItem(MenuId::layerVerifySources, "Verify layer source files",
                                valid && !activeSourceCheck);
@@ -3291,7 +2837,13 @@ void Studio::menuItemSelected(int id, int) {
         showAmplifyDialog();
         break;
     case MenuId::clipNormalize:
-        showNormalizeDialog();
+        showNormalizeDialog(NormalizeScope::autoScope);
+        break;
+    case MenuId::layerNormalize:
+        showNormalizeDialog(NormalizeScope::layer);
+        break;
+    case MenuId::masterNormalize:
+        showNormalizeDialog(NormalizeScope::master);
         break;
     case MenuId::clipCrossfadeTrack: {
         juce::String error;

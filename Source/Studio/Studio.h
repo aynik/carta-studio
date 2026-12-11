@@ -877,10 +877,14 @@ class Studio final : public juce::AudioAppComponent,
     bool setTargetClipFadeShapes(bool setIn, bool setOut, carta::FadeShape shape,
                                  juce::String& error);
     void addFadeShapeMenus(juce::PopupMenu& target, bool enabled) const;
+    enum class NormalizeScope { autoScope, layer, master };
     bool applyClipMixOrRangeGainEdit(bool normalize, double value, bool independent,
                                      const juce::String& actionName, juce::String& error);
+    bool applyNormalizeScope(NormalizeScope scope, double targetDb, bool independent,
+                             juce::String& error);
     void showAmplifyDialog();
-    void showNormalizeDialog();
+    void showNormalizeDialog(NormalizeScope scope = NormalizeScope::autoScope,
+                             double knownPeakDb = std::numeric_limits<double>::quiet_NaN());
     void editClipEnvelope();
     bool applyTrackRoutingMatrix(int index, int count, juce::uint64 revision,
                                  std::vector<carta::StereoRoute> matrix, bool fieldsEdited,

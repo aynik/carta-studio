@@ -4866,13 +4866,146 @@ void Studio::showAmplifyDialog() {
                    });
 }
 
-void Studio::showNormalizeDialog() {
+bool Studio::applyNormalizeScope(NormalizeScope scope, double targetDb, bool independent,
+                                 juce::String& error) {
+    if (scope == NormalizeScope::autoScope) {
+        if (!timelineClipSelection.get(editGeneration).empty() || timeSelection.hasRange() ||
+            validSelection()) {
+            return applyClipMixOrRangeGainEdit(true, targetDb, independent, "Normalize", error);
+        }
+        if (selectedTrack >= 0 && selectedTrack < static_cast<int>(session.tracks.size()) &&
+            !session.tracks[static_cast<size_t>(selectedTrack)].clips.empty()) {
+            scope = NormalizeScope::layer;
+        } else {
+            scope = NormalizeScope::master;
+        }
+    }
+
+    std::vector<carta::ClipReference> targets;
+    juce::String actionName = "Normalize";
+    if (scope == NormalizeScope::layer) {
+        if (selectedTrack < 0 || selectedTrack >= static_cast<int>(session.tracks.size())) {
+            error = "Select a layer first.";
+            return false;
+        }
+        const auto& clips = session.tracks[static_cast<size_t>(selectedTrack)].clips;
+        for (int c = 0; c < static_cast<int>(clips.size()); ++c) {
+            targets.push_back({selectedTrack, c});
+        }
+        actionName = "Normalize layer";
+    } else {
+        for (int t = 0; t < static_cast<int>(session.tracks.size()); ++t) {
+            if (session.tracks[static_cast<size_t>(t)].muted) {
+                continue;
+            }
+            const auto& clips = session.tracks[static_cast<size_t>(t)].clips;
+            for (int c = 0; c < static_cast<int>(clips.size()); ++c) {
+                targets.push_back({t, c});
+            }
+        }
+        actionName = "Normalize master";
+    }
+    if (targets.empty()) {
+        error = "No audio clips to normalize.";
+        return false;
+    }
+    return mutateMixState(
+        [&](carta::Session& candidate) {
+            return carta::normalizeClips(candidate, targets, targetDb, independent, error);
+        },
+        error, actionName);
+}
+
+void Studio::showNormalizeDialog(NormalizeScope scope, double knownPeakDb) {
     const auto revision = editGeneration;
+
+    double measuredPeakDb = knownPeakDb;
+    if (!std::isfinite(measuredPeakDb)) {
+        std::vector<carta::ClipReference> probeTargets;
+        if (scope == NormalizeScope::autoScope) {
+            const auto selClips = timelineClipSelection.get(editGeneration);
+            if (!selClips.empty()) {
+                probeTargets = selClips;
+            } else if (timeSelection.hasRange()) {
+                const int t0 = std::max(0, timeSelection.firstTrack);
+                const int t1 =
+                    std::min(static_cast<int>(session.tracks.size()) - 1, timeSelection.lastTrack);
+                for (int t = t0; t <= t1; ++t) {
+                    const auto& clips = session.tracks[static_cast<size_t>(t)].clips;
+                    for (int c = 0; c < static_cast<int>(clips.size()); ++c) {
+                        juce::int64 cs = 0, ce = 0;
+                        if (carta::clipSampleRange(clips[static_cast<size_t>(c)], cs, ce) &&
+                            ce > timeSelection.start && cs < timeSelection.end) {
+                            probeTargets.push_back({t, c});
+                        }
+                    }
+                }
+            } else if (validSelection()) {
+                probeTargets.push_back({selectedTrack, selectedClip});
+            }
+        }
+        if (probeTargets.empty() && scope != NormalizeScope::master && selectedTrack >= 0 &&
+            selectedTrack < static_cast<int>(session.tracks.size())) {
+            const auto& clips = session.tracks[static_cast<size_t>(selectedTrack)].clips;
+            for (int c = 0; c < static_cast<int>(clips.size()); ++c) {
+                probeTargets.push_back({selectedTrack, c});
+            }
+        }
+        if (probeTargets.empty()) {
+            for (int t = 0; t < static_cast<int>(session.tracks.size()); ++t) {
+                if (session.tracks[static_cast<size_t>(t)].muted) {
+                    continue;
+                }
+                const auto& clips = session.tracks[static_cast<size_t>(t)].clips;
+                for (int c = 0; c < static_cast<int>(clips.size()); ++c) {
+                    probeTargets.push_back({t, c});
+                }
+            }
+        }
+        double maxPeak = 0.0;
+        juce::String ignored;
+        for (const auto& ref : probeTargets) {
+            if (ref.track < 0 || ref.track >= static_cast<int>(session.tracks.size())) {
+                continue;
+            }
+            const auto& tr = session.tracks[static_cast<size_t>(ref.track)];
+            if (ref.clip < 0 || ref.clip >= static_cast<int>(tr.clips.size())) {
+                continue;
+            }
+            const auto& clip = tr.clips[static_cast<size_t>(ref.clip)];
+            float rawPeak = 0.0f;
+            if (carta::measureClipRawPeak(clip, rawPeak, ignored)) {
+                const double effective =
+                    static_cast<double>(rawPeak) * static_cast<double>(clip.gain);
+                if (effective > maxPeak) {
+                    maxPeak = effective;
+                }
+            }
+        }
+        if (maxPeak > 0.0) {
+            measuredPeakDb = 20.0 * std::log10(maxPeak);
+        }
+    }
+
+    juce::String promptMsg;
+    if (std::isfinite(measuredPeakDb)) {
+        const double headroom = -measuredPeakDb;
+        promptMsg = "Measured peak: " + juce::String(measuredPeakDb, 2) + " dBFS (headroom " +
+                    (headroom >= 0.0 ? "+" : "") + juce::String(headroom, 2) +
+                    " dB).\nNormalize peak amplitude to target dBFS (-120 to 0):";
+    } else {
+        promptMsg = "Normalize peak amplitude to target dBFS (-120 to 0):";
+    }
+    const juce::String dialogTitle =
+        scope == NormalizeScope::layer
+            ? "Normalize Layer"
+            : (scope == NormalizeScope::master ? "Normalize Master" : "Normalize");
+
     showTextFieldsChoicePrompt(
-        "Normalize", "Normalize peak amplitude to target dBFS (-120 to 0):",
-        {{"targetDb", "Target peak (dBFS)", "-1.0"}}, "Normalize (Linked)", "Normalize Independent",
-        [safe = juce::Component::SafePointer<Studio>(this),
-         revision](int choice, const juce::StringArray& values) {
+        dialogTitle, promptMsg, {{"targetDb", "Target peak (dBFS)", "-1.0"}}, "Normalize (Linked)",
+        "Normalize Independent",
+        [safe = juce::Component::SafePointer<Studio>(this), revision,
+         scope](int choice, const juce::StringArray& values) {
             if (safe == nullptr || choice == 0) {
                 return;
             }
@@ -4889,10 +5022,10 @@ void Studio::showNormalizeDialog() {
                 return;
             }
             const bool independent = (choice == 2);
-            if (safe->applyClipMixOrRangeGainEdit(true, targetDb, independent, "Normalize",
-                                                  error)) {
+            if (safe->applyNormalizeScope(scope, targetDb, independent, error)) {
                 safe->status.setText(independent ? "Normalized clips independently."
-                                                 : "Normalized selection.",
+                                                 : "Normalized to " + juce::String(targetDb, 1) +
+                                                       " dBFS.",
                                      juce::dontSendNotification);
             } else {
                 safe->status.setText(error, juce::dontSendNotification);
@@ -7151,11 +7284,24 @@ void Studio::analyzeLevels(int scope) {
                                                  .withButton("OK")
                                                  .withAssociatedComponent(safe.getComponent()));
             } else {
+                const double peakDbValue =
+                    maximumPeak > 0.0f ? 20.0 * std::log10(static_cast<double>(maximumPeak))
+                                       : std::numeric_limits<double>::quiet_NaN();
                 safe->showGuardedStudioAlert(
                     levelResultsOptions(safe.getComponent(), text, firstOver >= 0),
-                    [safe, task, channels, firstOver, peakAt, scope, capturedSelection,
+                    [safe, task, channels, firstOver, peakAt, peakDbValue, scope, capturedSelection,
                      capturedTracks](int answer) {
-                        if (safe == nullptr || (answer != 1 && (answer != 2 || firstOver < 0))) {
+                        if (safe == nullptr) {
+                            return;
+                        }
+                        if (answer == 2 && firstOver < 0) {
+                            const auto normScope = (scope == LevelScope::master)
+                                                       ? NormalizeScope::master
+                                                       : NormalizeScope::autoScope;
+                            safe->showNormalizeDialog(normScope, peakDbValue);
+                            return;
+                        }
+                        if (answer != 1 && (answer != 2 || firstOver < 0)) {
                             return;
                         }
                         juce::String navigationError;
