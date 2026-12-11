@@ -144,8 +144,27 @@ struct Audio {
     double sampleRate = 0;
     juce::String sourceFormat;            // Reader-reported source format; empty when unknown.
     unsigned int sourceBitsPerSample = 0; // Reader-reported; zero when unknown.
+    juce::String metadataTitle;           // Imported tag title (ID3/Vorbis/MP4/INFO/AIFF).
+    juce::String metadataArtist;          // Imported tag artist.
+    juce::String metadataAlbum;           // Imported tag album.
     std::vector<SourceCue> sourceCues;    // Captured from WAV metadata at import.
     juce::String sourceCueError; // Invalid or unsupported cue metadata; audio remains usable.
+
+    /**
+     * Preferred display title for clips/markers/tracks: `"<Title> - <Artist>"` when both tags
+     * are present, `"<Title>"` when only title is present, otherwise filename without extension.
+     */
+    juce::String displayName() const {
+        const auto t = metadataTitle.replaceCharacters("\r\n", "  ").trim();
+        const auto a = metadataArtist.replaceCharacters("\r\n", "  ").trim();
+        if (t.isNotEmpty() && a.isNotEmpty()) {
+            return t + " - " + a;
+        }
+        if (t.isNotEmpty()) {
+            return t;
+        }
+        return file.getFileNameWithoutExtension().replaceCharacters("\r\n", "  ").trim();
+    }
     // Immutable after publication; copied Audio objects share the cache and
     // its budget reservation instead of duplicating peak payload.
     std::shared_ptr<WaveformPeakCache> peakCache = std::make_shared<WaveformPeakCache>();

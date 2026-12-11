@@ -7,6 +7,7 @@
  * verification, WAV cue import, and sparse-file PCM mapping (`MappedPcm`).
  */
 #include "Core/Session.h"
+#include "IO/AudioMetadata.h"
 #include "IO/FileObservation.h"
 #if CARTA_STUDIO_MINIMP3
 #include "IO/NativeMp3Format.h"
@@ -2289,6 +2290,10 @@ std::shared_ptr<Audio> loadAudio(juce::AudioFormatManager& formats, const juce::
     audio->sampleRate = reader->sampleRate;
     audio->sourceFormat = reader->getFormatName();
     audio->sourceBitsPerSample = reader->bitsPerSample;
+    const auto tags = readAudioMetadata(file, reader->metadataValues);
+    audio->metadataTitle = tags.title;
+    audio->metadataArtist = tags.artist;
+    audio->metadataAlbum = tags.album;
     if (audio->sourceFormat == "WAV file") {
         parseWavSourceCues(reader->metadataValues, reader->lengthInSamples, audio->sourceCues,
                            audio->sourceCueError);

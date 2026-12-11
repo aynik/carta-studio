@@ -857,15 +857,17 @@ bool Studio::commitReadyImport(const std::shared_ptr<ImportTask>& task, juce::St
                 }
             }
 
+            const auto importedTitle = task->audio->displayName();
             juce::int64 dummyFirst = 0;
             if (!candidate.tracks[static_cast<size_t>(placedTrack)].clips.empty()) {
-                carta::clipSampleRange(
-                    candidate.tracks[static_cast<size_t>(placedTrack)].clips.back(), dummyFirst,
-                    placedEndSample);
+                auto& placedClip = candidate.tracks[static_cast<size_t>(placedTrack)].clips.back();
+                if (placedClip.name.isEmpty() && importedTitle.isNotEmpty()) {
+                    placedClip.name = importedTitle;
+                }
+                carta::clipSampleRange(placedClip, dummyFirst, placedEndSample);
             }
             if (task->autoMarker && !hasMarkerAtSample(candidate, placedSample)) {
-                auto markerName =
-                    task->file.getFileNameWithoutExtension().replaceCharacters("\r\n", "  ").trim();
+                auto markerName = importedTitle;
                 if (markerName.isEmpty()) {
                     markerName = "Marker " + juce::String(candidate.markers.size() + 1);
                 }
@@ -888,14 +890,23 @@ bool Studio::commitReadyImport(const std::shared_ptr<ImportTask>& task, juce::St
             if (task->autoMdTrack && candidate.mdDisc.autoTrackOnImport &&
                 placedEndSample > placedSample &&
                 ((placedTrack == 0 && task->sequential) || placedEndSample > maxMdEnd)) {
-                auto mdTitle =
-                    task->file.getFileNameWithoutExtension().replaceCharacters("\r\n", "  ").trim();
+                auto mdTitle = importedTitle;
                 if (mdTitle.isEmpty()) {
                     mdTitle = "Track " +
                               juce::String(static_cast<int>(candidate.mdDisc.tracks.size()) + 1);
                 }
-                carta::applyAutoTrackForPlacedClip(candidate.mdDisc, mdTitle.toStdString(),
-                                                   placedSample, placedEndSample);
+                const auto prevTrackCount = candidate.mdDisc.tracks.size();
+                if (carta::applyAutoTrackForPlacedClip(candidate.mdDisc, mdTitle.toStdString(),
+                                                       placedSample, placedEndSample) &&
+                    candidate.mdDisc.tracks.size() > prevTrackCount) {
+                    auto& mdTrk = candidate.mdDisc.tracks.back();
+                    if (task->audio->metadataArtist.isNotEmpty()) {
+                        mdTrk.artist = task->audio->metadataArtist.toStdString();
+                    }
+                    if (task->audio->metadataAlbum.isNotEmpty()) {
+                        mdTrk.album = task->audio->metadataAlbum.toStdString();
+                    }
+                }
             }
 
             if (!carta::preservesMarkerBounds(session, candidate, error)) {

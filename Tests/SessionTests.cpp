@@ -13,6 +13,7 @@
  * `--long-*-check`, `--write-limit-test`, `--*-crash-test`).
  */
 #include "Core/Session.h"
+#include "IO/AudioMetadata.h"
 #include "IO/SessionIO.h"
 #include "IO/CheckedOutput.h"
 #include "IO/CheckedText.h"
@@ -15131,6 +15132,131 @@ int main(int argc, char** argv) {
                   std::abs(gainSession.tracks[0].clips[0].gain - 1.0f) < 1e-6f &&
                   std::abs(gainSession.tracks[0].clips[3].gain - 1.0f) < 1e-6f,
               "normalizeClips atomically rejects normalizing past 16x");
+    }
+    // Audio metadata tag extraction (ID3v2.3/2.4, ID3v1, FLAC Vorbis Comment, MP4 ilst, WAV INFO, fallback)
+    {
+        auto writeBytes = [](const juce::File& f, const std::vector<std::uint8_t>& data) {
+            return f.replaceWithData(data.data(), data.size());
+        };
+        // 1. ID3v2.4 UTF-8
+        {
+            const juce::File f = dir.getChildFile("01_track.mp3");
+            std::vector<std::uint8_t> d = {'I', 'D', '3', 4, 0, 0, 0, 0, 0, 0};
+            auto addFrame = [&](const char id[4], const std::string& val) {
+                const std::uint32_t sz = static_cast<std::uint32_t>(val.size() + 1);
+                d.insert(d.end(), id, id + 4);
+                d.push_back(static_cast<std::uint8_t>((sz >> 21) & 0x7f));
+                d.push_back(static_cast<std::uint8_t>((sz >> 14) & 0x7f));
+                d.push_back(static_cast<std::uint8_t>((sz >> 7) & 0x7f));
+                d.push_back(static_cast<std::uint8_t>(sz & 0x7f));
+                d.push_back(0);
+                d.push_back(0);
+                d.push_back(3); // UTF-8
+                d.insert(d.end(), val.begin(), val.end());
+            };
+            addFrame("TIT2", "Night Drive");
+            addFrame("TPE1", "The Midnight");
+            addFrame("TALB", "Nocturnal");
+            const std::uint32_t bodySz = static_cast<std::uint32_t>(d.size() - 10);
+            d[6] = static_cast<std::uint8_t>((bodySz >> 21) & 0x7f);
+            d[7] = static_cast<std::uint8_t>((bodySz >> 14) & 0x7f);
+            d[8] = static_cast<std::uint8_t>((bodySz >> 7) & 0x7f);
+            d[9] = static_cast<std::uint8_t>(bodySz & 0x7f);
+            check(writeBytes(f, d), "write ID3v2.4 fixture");
+            const auto tags = carta::readAudioMetadata(f);
+            check(tags.title == "Night Drive" && tags.artist == "The Midnight" &&
+                      tags.album == "Nocturnal" &&
+                      tags.displayTitle(f) == "Night Drive - The Midnight",
+                  "ID3v2.4 UTF-8 title/artist/album parsed and formatted");
+        }
+        // 2. ID3v1 fallback
+        {
+            const juce::File f = dir.getChildFile("02_fallback.mp3");
+            std::vector<std::uint8_t> d(128, 0);
+            d[0] = 'T';
+            d[1] = 'A';
+            d[2] = 'G';
+            std::memcpy(d.data() + 3, "Sunset", 6);
+            std::memcpy(d.data() + 33, "Boards", 6);
+            check(writeBytes(f, d), "write ID3v1 fixture");
+            const auto tags = carta::readAudioMetadata(f);
+            check(tags.displayTitle(f) == "Sunset - Boards", "ID3v1 parsed and formatted");
+        }
+        // 3. FLAC Vorbis Comment
+        {
+            const juce::File f = dir.getChildFile("03_song.flac");
+            std::vector<std::uint8_t> vc;
+            auto putLE32 = [&](std::uint32_t v) {
+                vc.push_back(static_cast<std::uint8_t>(v & 0xff));
+                vc.push_back(static_cast<std::uint8_t>((v >> 8) & 0xff));
+                vc.push_back(static_cast<std::uint8_t>((v >> 16) & 0xff));
+                vc.push_back(static_cast<std::uint8_t>((v >> 24) & 0xff));
+            };
+            putLE32(4);
+            vc.insert(vc.end(), {'t', 'e', 's', 't'});
+            putLE32(2);
+            const std::string t = "TITLE=Safari";
+            const std::string a = "ARTIST=Camilo";
+            putLE32(static_cast<std::uint32_t>(t.size()));
+            vc.insert(vc.end(), t.begin(), t.end());
+            putLE32(static_cast<std::uint32_t>(a.size()));
+            vc.insert(vc.end(), a.begin(), a.end());
+            std::vector<std::uint8_t> d = {'f', 'L', 'a', 'C', 0x84, 0, 0,
+                                           static_cast<std::uint8_t>(vc.size())};
+            d.insert(d.end(), vc.begin(), vc.end());
+            check(writeBytes(f, d), "write FLAC fixture");
+            const auto tags = carta::readAudioMetadata(f);
+            check(tags.displayTitle(f) == "Safari - Camilo", "FLAC Vorbis Comment parsed");
+        }
+        // 4. MP4/M4A ilst atoms
+        {
+            const juce::File f = dir.getChildFile("04_song.m4a");
+            auto makeAtom = [](const std::uint8_t type[4], const std::vector<std::uint8_t>& body) {
+                std::vector<std::uint8_t> out;
+                const std::uint32_t sz = static_cast<std::uint32_t>(8 + body.size());
+                out.push_back(static_cast<std::uint8_t>((sz >> 24) & 0xff));
+                out.push_back(static_cast<std::uint8_t>((sz >> 16) & 0xff));
+                out.push_back(static_cast<std::uint8_t>((sz >> 8) & 0xff));
+                out.push_back(static_cast<std::uint8_t>(sz & 0xff));
+                out.insert(out.end(), type, type + 4);
+                out.insert(out.end(), body.begin(), body.end());
+                return out;
+            };
+            auto makeDataAtom = [&](const std::string& val) {
+                std::vector<std::uint8_t> b = {0, 0, 0, 1, 0, 0, 0, 0};
+                b.insert(b.end(), val.begin(), val.end());
+                const std::uint8_t dt[4] = {'d', 'a', 't', 'a'};
+                return makeAtom(dt, b);
+            };
+            const std::uint8_t nam[4] = {0xa9, 'n', 'a', 'm'};
+            const std::uint8_t art[4] = {0xa9, 'A', 'R', 'T'};
+            auto ilstBody = makeAtom(nam, makeDataAtom("Sol"));
+            auto artAtom = makeAtom(art, makeDataAtom("Pablo"));
+            ilstBody.insert(ilstBody.end(), artAtom.begin(), artAtom.end());
+            const std::uint8_t ilstT[4] = {'i', 'l', 's', 't'};
+            auto metaBody = std::vector<std::uint8_t>{0, 0, 0, 0};
+            auto ilstAtom = makeAtom(ilstT, ilstBody);
+            metaBody.insert(metaBody.end(), ilstAtom.begin(), ilstAtom.end());
+            const std::uint8_t metaT[4] = {'m', 'e', 't', 'a'};
+            const std::uint8_t udtaT[4] = {'u', 'd', 't', 'a'};
+            const std::uint8_t moovT[4] = {'m', 'o', 'o', 'v'};
+            const std::uint8_t ftypT[4] = {'f', 't', 'y', 'p'};
+            auto d = makeAtom(ftypT, {'M', '4', 'A', ' '});
+            auto moov = makeAtom(moovT, makeAtom(udtaT, makeAtom(metaT, metaBody)));
+            d.insert(d.end(), moov.begin(), moov.end());
+            check(writeBytes(f, d), "write M4A fixture");
+            const auto tags = carta::readAudioMetadata(f);
+            check(tags.displayTitle(f) == "Sol - Pablo", "MP4/M4A ilst atoms parsed");
+        }
+        // 5. Fallback to filename without extension when untagged
+        {
+            const juce::File f = dir.getChildFile("My Untracked Recording.wav");
+            check(writeBytes(f, {'R', 'I', 'F', 'F', 4, 0, 0, 0, 'W', 'A', 'V', 'E'}),
+                  "write untagged WAV fixture");
+            const auto tags = carta::readAudioMetadata(f);
+            check(tags.displayTitle(f) == "My Untracked Recording",
+                  "untagged file falls back to filename without extension");
+        }
     }
     check(wavfile.deleteFile(), "remove fixture");
     check(!carta::loadSession(restored, mode, formats, project, error) &&
