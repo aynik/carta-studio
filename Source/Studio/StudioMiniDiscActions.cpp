@@ -23,6 +23,7 @@
  */
 
 #include "Studio/Studio.h"
+#include "IO/DiagnosticLog.h"
 #include "MiniDisc/NativeCodecs.h"
 
 #include <map>
@@ -1602,7 +1603,16 @@ void Studio::startHiMdProbeJob(const std::string& devId, bool allowElevationProm
             juce::String&, std::optional<carta::HiMdDeviceStatus>& afterStatus) mutable {
             carta::HiMdDeviceStatus st{};
             if (!carta::probeHiMdDevice(devId, st, err, allowElevationPrompt)) {
-                const bool needsElev = carta::isHiMdPermissionError(err);
+                const bool elevated = carta::isHiMdElevatedSessionActive();
+                const bool needsElev = !elevated && carta::isHiMdPermissionError(err);
+                if (!carta::isHiMdMockDeviceId(devId)) {
+                    carta::logDiagnostic(
+                        "himd-ui",
+                        "probe " + devId + " FAIL (allowPrompt=" +
+                            std::to_string(allowElevationPrompt ? 1 : 0) +
+                            ", elevated=" + std::to_string(elevated ? 1 : 0) +
+                            ", needsElev=" + std::to_string(needsElev ? 1 : 0) + "): " + err);
+                }
                 if (needsElev) {
                     std::lock_guard<std::mutex> lk(hiMdMutex);
                     hiMdPendingNeedsElevation = true;
@@ -2355,6 +2365,15 @@ void Studio::refreshRecordWorkspace(bool scanDevices, bool allowElevationPrompt)
     }
 
     if (scanDevices && !preferredId.empty() && !busy) {
+        if (!carta::isHiMdMockDeviceId(preferredId)) {
+            carta::logDiagnostic(
+                "himd-ui",
+                "scan (allowPrompt=" + std::to_string(allowElevationPrompt ? 1 : 0) +
+                    ", netmd=" + std::to_string(cachedNetMdDevices.size()) +
+                    ", himd=" + std::to_string(cachedHiMdDevices.size()) +
+                    ", preferred=" + preferredId +
+                    ", isHiMd=" + std::to_string(preferredIsHiMd ? 1 : 0) + ")");
+        }
         if (preferredIsHiMd) {
             startHiMdProbeJob(preferredId, allowElevationPrompt);
         } else {

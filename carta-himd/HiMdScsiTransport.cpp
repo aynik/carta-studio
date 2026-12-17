@@ -28,6 +28,7 @@
 #include <IOKit/scsi/SCSITaskLib.h>
 #include <IOKit/storage/IOMedia.h>
 #include <mach/mach_port.h>
+#include <unistd.h>
 #elif defined(__linux__)
 #include <fcntl.h>
 #include <scsi/sg.h>
@@ -499,8 +500,13 @@ std::unique_ptr<ScsiBackend> openLibusbBotBackend(std::uint16_t wantVid, std::ui
             << libusb_strerror(static_cast<libusb_error>(claimRc)) << ".";
 #if defined(__APPLE__)
         (void)bsdHint;
-        oss << " On macOS, IOUSBMassStorageDriver locks the interface exclusively; "
-               "run with sudo (or grant admin privileges) to capture the Hi-MD device.";
+        if (::geteuid() == 0) {
+            oss << " On macOS, IOUSBMassStorageDriver still holds exclusive interface access "
+                   "(already running as root).";
+        } else {
+            oss << " On macOS, IOUSBMassStorageDriver locks the interface exclusively; "
+                   "run with sudo (or grant admin privileges) to capture the Hi-MD device.";
+        }
 #endif
         libusb_close(handle);
         libusb_exit(ctx);
@@ -705,6 +711,7 @@ std::vector<MacHiMdRegistryMatch> scanMacHiMdUsbServices() {
 struct DaOpWaitContext {
     bool done = false;
     bool ok = false;
+    DAReturn status = kDAReturnSuccess;
     std::string message;
 };
 
@@ -715,13 +722,15 @@ void onDaOpCompleted(DADiskRef /*disk*/, DADissenterRef dissenter, void* ctxPtr)
     }
     if (!dissenter) {
         ctx->ok = true;
+        ctx->status = kDAReturnSuccess;
     } else {
         ctx->ok = false;
+        ctx->status = DADissenterGetStatus(dissenter);
         CFStringRef msg = DADissenterGetStatusString(dissenter);
         const std::string detail = cfStringToStdString(msg);
         std::ostringstream oss;
         oss << "DiskArbitration declined operation (status 0x" << std::hex
-            << static_cast<unsigned>(DADissenterGetStatus(dissenter)) << ")";
+            << static_cast<unsigned>(ctx->status) << ")";
         if (!detail.empty()) {
             oss << ": " << detail;
         }
@@ -748,46 +757,83 @@ bool setBsdWholeDiskMountState(const std::string& bsdName, bool mount, bool& out
         error = "Failed looking up BSD disk " + bsdName + " in DiskArbitration.";
         return false;
     }
-    CFDictionaryRef desc = DADiskCopyDescription(disk);
-    const bool currentlyMounted =
-        desc && CFDictionaryContainsKey(desc, kDADiskDescriptionVolumePathKey);
-    if (desc) {
-        CFRelease(desc);
-    }
-    if (!mount && !currentlyMounted) {
+
+    auto runDaOp = [&](bool doMount, DADiskUnmountOptions unmountOpts, DaOpWaitContext& waitCtx) {
+        CFRunLoopRef rl = CFRunLoopGetCurrent();
+        DASessionScheduleWithRunLoop(session, rl, kCFRunLoopDefaultMode);
+        if (doMount) {
+            DADiskMount(disk, nullptr, kDADiskMountOptionWhole, onDaOpCompleted, &waitCtx);
+        } else {
+            DADiskUnmount(disk, unmountOpts, onDaOpCompleted, &waitCtx);
+        }
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+        while (!waitCtx.done && std::chrono::steady_clock::now() < deadline) {
+            CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.05, true);
+        }
+        DASessionUnscheduleFromRunLoop(session, rl, kCFRunLoopDefaultMode);
+    };
+
+    if (mount) {
+        DaOpWaitContext waitCtx;
+        runDaOp(true, kDADiskUnmountOptionDefault, waitCtx);
         CFRelease(disk);
         CFRelease(session);
+        if (!waitCtx.done) {
+            error = "Timed out waiting for DiskArbitration mount on " + bsdName + ".";
+            return false;
+        }
+        if (!waitCtx.ok) {
+            error = waitCtx.message;
+            return false;
+        }
+        outChangedState = true;
         return true;
     }
 
+    // Unmount whole disk unconditionally: partitioned discs (e.g. disk4s1) do not
+    // carry kDADiskDescriptionVolumePathKey on the whole-disk entry (disk4).
     DaOpWaitContext waitCtx;
-    CFRunLoopRef rl = CFRunLoopGetCurrent();
-    DASessionScheduleWithRunLoop(session, rl, kCFRunLoopDefaultMode);
-    if (mount) {
-        DADiskMount(disk, nullptr, kDADiskMountOptionWhole, onDaOpCompleted, &waitCtx);
-    } else {
-        DADiskUnmount(disk, kDADiskUnmountOptionWhole, onDaOpCompleted, &waitCtx);
+    runDaOp(false, kDADiskUnmountOptionWhole, waitCtx);
+    if (waitCtx.done && waitCtx.ok) {
+        CFRelease(disk);
+        CFRelease(session);
+        outChangedState = true;
+        return true;
+    }
+    if (waitCtx.done &&
+        (waitCtx.status == kDAReturnNotMounted || waitCtx.status == kDAReturnNotFound)) {
+        CFRelease(disk);
+        CFRelease(session);
+        outChangedState = false;
+        error.clear();
+        return true;
     }
 
-    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
-    while (!waitCtx.done && std::chrono::steady_clock::now() < deadline) {
-        CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.05, true);
-    }
-    DASessionUnscheduleFromRunLoop(session, rl, kCFRunLoopDefaultMode);
+    // Retry with force if Finder / Spotlight / mds held the volume busy.
+    const std::string firstErr =
+        waitCtx.done ? waitCtx.message
+                     : ("Timed out waiting for DiskArbitration unmount on " + bsdName + ".");
+    DaOpWaitContext forceCtx;
+    runDaOp(false, kDADiskUnmountOptionWhole | kDADiskUnmountOptionForce, forceCtx);
     CFRelease(disk);
     CFRelease(session);
-
-    if (!waitCtx.done) {
-        error = std::string("Timed out waiting for DiskArbitration ") +
-                (mount ? "mount" : "unmount") + " on " + bsdName + ".";
-        return false;
+    if (forceCtx.done && forceCtx.ok) {
+        outChangedState = true;
+        error.clear();
+        return true;
     }
-    if (!waitCtx.ok) {
-        error = waitCtx.message;
-        return false;
+    if (forceCtx.done &&
+        (forceCtx.status == kDAReturnNotMounted || forceCtx.status == kDAReturnNotFound)) {
+        outChangedState = false;
+        error.clear();
+        return true;
     }
-    outChangedState = true;
-    return true;
+    const std::string secondErr =
+        forceCtx.done ? forceCtx.message
+                      : ("Timed out waiting for forced DiskArbitration unmount on " + bsdName +
+                         ".");
+    error = firstErr + "; force retry: " + secondErr;
+    return false;
 }
 
 class MacScsiTaskBackend final : public ScsiBackend {
@@ -2060,11 +2106,19 @@ std::unique_ptr<PhysicalHiMdHandle> PhysicalHiMdHandle::open(const std::string& 
                 }
                 foundMatch = true;
                 bool didUnmount = false;
+                std::ostringstream macDiag;
+                macDiag << "euid=" << static_cast<unsigned long>(::geteuid())
+                        << ", bsd=" << (m.bsdWholeDisk.empty() ? "none" : m.bsdWholeDisk);
                 if (!m.bsdWholeDisk.empty()) {
                     std::string daErr;
-                    (void)setBsdWholeDiskMountState(m.bsdWholeDisk, false, didUnmount, daErr);
+                    if (setBsdWholeDiskMountState(m.bsdWholeDisk, false, didUnmount, daErr)) {
+                        macDiag << ", unmount=" << (didUnmount ? "ok" : "not-mounted");
+                    } else {
+                        macDiag << ", unmount=FAIL(" << daErr << ")";
+                    }
                 }
                 if (m.scsiService != IO_OBJECT_NULL) {
+                    macDiag << ", scsiService=found";
                     IOCFPlugInInterface** plugIn = nullptr;
                     SInt32 score = 0;
                     IOReturn kr = IOCreatePlugInInterfaceForService(
@@ -2076,17 +2130,33 @@ std::unique_ptr<PhysicalHiMdHandle> PhysicalHiMdHandle::open(const std::string& 
                             plugIn, CFUUIDGetUUIDBytes(kIOSCSITaskDeviceInterfaceID),
                             reinterpret_cast<LPVOID*>(&devIf));
                         if (hr == S_OK && devIf) {
-                            kr = (*devIf)->ObtainExclusiveAccess(devIf);
-                            if (kr == kIOReturnSuccess) {
-                                auto impl = std::make_unique<Impl>();
-                                impl->backend =
-                                    std::make_unique<MacScsiTaskBackend>(plugIn, devIf);
-                                return std::make_unique<PhysicalHiMdHandle>(std::move(impl));
+                            for (int exTry = 0; exTry < 3; ++exTry) {
+                                kr = (*devIf)->ObtainExclusiveAccess(devIf);
+                                if (kr == kIOReturnSuccess) {
+                                    auto impl = std::make_unique<Impl>();
+                                    impl->backend =
+                                        std::make_unique<MacScsiTaskBackend>(plugIn, devIf);
+                                    return std::make_unique<PhysicalHiMdHandle>(std::move(impl));
+                                }
+                                if (kr != kIOReturnExclusiveAccess && kr != kIOReturnBusy) {
+                                    break;
+                                }
+                                std::this_thread::sleep_for(std::chrono::milliseconds(150));
                             }
+                            macDiag << ", exclusive=0x" << std::hex << static_cast<unsigned>(kr)
+                                    << std::dec;
                             (*devIf)->Release(devIf);
+                        } else {
+                            macDiag << ", qi=0x" << std::hex << static_cast<unsigned>(hr)
+                                    << std::dec;
                         }
                         IODestroyPlugInInterface(plugIn);
+                    } else {
+                        macDiag << ", plugin=0x" << std::hex << static_cast<unsigned>(kr)
+                                << std::dec;
                     }
+                } else {
+                    macDiag << ", scsiService=none";
                 }
                 // Path B: fall back to libusb USB Mass Storage BOT
                 auto backend = openLibusbBotBackend(m.vendorId, m.productId, -1, -1, m.locationId,
@@ -2097,6 +2167,7 @@ std::unique_ptr<PhysicalHiMdHandle> PhysicalHiMdHandle::open(const std::string& 
                         std::string remountErr;
                         (void)setBsdWholeDiskMountState(m.bsdWholeDisk, true, ignored, remountErr);
                     }
+                    error += " [macOS SCSI: " + macDiag.str() + "]";
                     break;
                 }
                 auto impl = std::make_unique<Impl>();

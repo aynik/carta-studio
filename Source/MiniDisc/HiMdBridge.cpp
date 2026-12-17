@@ -891,6 +891,17 @@ class PersistentElevatedHiMdSession final {
             std::to_string(static_cast<unsigned long long>(seq)) + ".sock";
         (void)::unlink(sockPath.c_str());
 
+        const juce::File elevLogFile = tempDir.getChildFile(
+            "carta_himd_elev_" + juce::String(static_cast<juce::int64>(stamp)) + "_" +
+            juce::String(static_cast<juce::int64>(seq)) + ".log");
+        TempFileRemover elevLogCleanup(elevLogFile);
+        const std::string elevLogPath = elevLogFile.getFullPathName().toStdString();
+
+        logDiagnostic("himd-elev", "starting elevated session (mode=" +
+                                       std::to_string(static_cast<int>(mode)) +
+                                       ", uid=" + std::to_string(static_cast<unsigned long>(myUid)) +
+                                       ", helper=" + helperPath + ", sock=" + sockPath + ")");
+
         const std::string uidStr = std::to_string(static_cast<unsigned long>(myUid));
         const std::string gidStr = std::to_string(static_cast<unsigned long>(myGid));
         const std::string pidStr = std::to_string(static_cast<long long>(myPid));
@@ -952,7 +963,7 @@ class PersistentElevatedHiMdSession final {
                 }
                 shellCmd += quotePosixShellArg(baseArgs[i]);
             }
-            shellCmd += " </dev/null >/dev/null 2>&1 &";
+            shellCmd += " </dev/null >" + quotePosixShellArg(elevLogPath) + " 2>&1 &";
 
             int errPipe[2]{-1, -1};
             if (::pipe(errPipe) != 0) {
@@ -1015,6 +1026,8 @@ class PersistentElevatedHiMdSession final {
             if (::waitpid(child, &st, 0) > 0 && WIFEXITED(st)) {
                 exitCode = WEXITSTATUS(st);
             }
+            logDiagnostic("himd-elev", "prompt exited code=" + std::to_string(exitCode) +
+                                           (promptOut.empty() ? "" : (" out=" + promptOut)));
             if (exitCode != 0) {
                 (void)::unlink(sockPath.c_str());
 #if defined(__APPLE__)
@@ -1043,8 +1056,10 @@ class PersistentElevatedHiMdSession final {
             }
         }
 
-        const auto connectDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(8);
+        const auto connectStart = std::chrono::steady_clock::now();
+        const auto connectDeadline = connectStart + std::chrono::seconds(8);
         int connectedFd = -1;
+        int lastConnectErrno = 0;
         while (std::chrono::steady_clock::now() < connectDeadline) {
             if (directPid_ > 0) {
                 int st = 0;
@@ -1054,6 +1069,7 @@ class PersistentElevatedHiMdSession final {
                     error = (mode == HiMdElevationMode::Sudo)
                                 ? "sudo -n failed starting elevated Hi-MD session."
                                 : "Hi-MD socket session exited before becoming ready.";
+                    logDiagnostic("himd-elev", error);
                     (void)::unlink(sockPath.c_str());
                     return false;
                 }
@@ -1062,6 +1078,7 @@ class PersistentElevatedHiMdSession final {
             const int fd = ::socket(AF_UNIX, SOCK_STREAM, 0);
             if (fd < 0) {
                 error = "socket() failed connecting to Hi-MD session.";
+                logDiagnostic("himd-elev", error);
                 stop();
                 return false;
             }
@@ -1069,6 +1086,7 @@ class PersistentElevatedHiMdSession final {
             if (sockPath.size() >= sizeof(addr.sun_path)) {
                 ::close(fd);
                 error = "Hi-MD socket path exceeds sockaddr_un length.";
+                logDiagnostic("himd-elev", error);
                 stop();
                 return false;
             }
@@ -1078,15 +1096,31 @@ class PersistentElevatedHiMdSession final {
                 connectedFd = fd;
                 break;
             }
+            lastConnectErrno = errno;
             ::close(fd);
             std::this_thread::sleep_for(std::chrono::milliseconds(50));
         }
 
         if (connectedFd < 0) {
-            error = "Timed out waiting for elevated Hi-MD session socket.";
+            std::string helperOut;
+            if (elevLogFile.existsAsFile()) {
+                helperOut = elevLogFile.loadFileAsString().trim().toStdString();
+            }
+            error = "Timed out waiting for elevated Hi-MD session socket (errno=" +
+                    std::to_string(lastConnectErrno) + ": " + std::strerror(lastConnectErrno) +
+                    ").";
+            if (!helperOut.empty()) {
+                error += " Helper output: " + helperOut;
+            }
+            logDiagnostic("himd-elev", error);
             stop();
             return false;
         }
+
+        const auto connectMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                   std::chrono::steady_clock::now() - connectStart)
+                                   .count();
+        logDiagnostic("himd-elev", "socket connected (" + std::to_string(connectMs) + " ms)");
 
         sockFd_ = connectedFd;
         socketPath_ = sockPath;
@@ -1101,8 +1135,10 @@ class PersistentElevatedHiMdSession final {
             if (error.empty()) {
                 error = "Elevated Hi-MD session failed token authentication.";
             }
+            logDiagnostic("himd-elev", "auth FAIL: " + error);
             return false;
         }
+        logDiagnostic("himd-elev", "elevated session authenticated and ready");
         return true;
 #endif
     }
@@ -1334,11 +1370,13 @@ bool invokeHiMdUnlocked(const std::vector<std::string>& sessionFields,
         const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
                             std::chrono::steady_clock::now() - t0)
                             .count();
+        const std::string elevTag =
+            persistentElevatedSession().isRunning() ? " [elevated]" : "";
         if (ok) {
-            logDiagnostic("himd", op + (dev.empty() ? "" : " " + dev) + " -> ok (" +
+            logDiagnostic("himd", op + (dev.empty() ? "" : " " + dev) + elevTag + " -> ok (" +
                                       std::to_string(ms) + " ms)");
         } else {
-            logDiagnostic("himd", op + (dev.empty() ? "" : " " + dev) + " -> FAIL (" +
+            logDiagnostic("himd", op + (dev.empty() ? "" : " " + dev) + elevTag + " -> FAIL (" +
                                       std::to_string(ms) + " ms): " + error);
         }
         return ok;
@@ -1384,6 +1422,11 @@ bool invokeHiMdUnlocked(const std::vector<std::string>& sessionFields,
     }
 
     const auto mode = readElevationMode();
+    logDiagnostic("himd-elev",
+                  "one-shot permission error on " + op +
+                      " (allowPrompt=" + std::to_string(allowElevationPrompt ? 1 : 0) +
+                      ", promptEnabled=" + std::to_string(isHiMdElevationPromptEnabled() ? 1 : 0) +
+                      ", mode=" + std::to_string(static_cast<int>(mode)) + "): " + error);
     if (mode == HiMdElevationMode::Off ||
         (mode == HiMdElevationMode::Auto &&
          (!allowElevationPrompt || !isHiMdElevationPromptEnabled()))) {
