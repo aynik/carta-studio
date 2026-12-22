@@ -3,6 +3,7 @@ if(APPLE AND NOT CMAKE_OSX_DEPLOYMENT_TARGET)
     set(CMAKE_OSX_DEPLOYMENT_TARGET "11.0" CACHE STRING "Minimum macOS deployment version")
 endif()
 project(CartaStudio VERSION 0.6.8 LANGUAGES C CXX)
+add_compile_definitions(CARTA_STUDIO_VERSION="${PROJECT_VERSION}")
 
 include(FetchContent)
 FetchContent_Declare(JUCE
@@ -155,9 +156,13 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU" AND NOT MSVC)
 endif()
 add_dependencies(carta-himd CartaPorfforHimd)
 if(APPLE)
+    target_sources(carta-himd PRIVATE carta-himd/MacIOUSBHostBot.mm)
+    set_source_files_properties(carta-himd/MacIOUSBHostBot.mm PROPERTIES
+        COMPILE_OPTIONS "-fobjc-arc")
     target_link_libraries(carta-himd PRIVATE iconv
         "${CARTA_PORFFOR_HIMD_LINK}" "${CARTA_LIBUSB_LIBRARY}"
         "-framework IOKit" "-framework CoreFoundation" "-framework DiskArbitration"
+        "-framework IOUSBHost" "-framework Foundation"
         "-Wl,-export_dynamic")
     set_target_properties(carta-himd PROPERTIES
         BUILD_RPATH "${CARTA_PORFFOR_LIB_DIR};${CARTA_LIBUSB_LIBDIR};@executable_path/../Frameworks"
@@ -537,9 +542,11 @@ if(BUILD_TESTING)
         target_compile_options(CartaHiMdTransportTests PRIVATE -Wall -Wextra -Wpedantic)
     endif()
     if(APPLE)
+        target_sources(CartaHiMdTransportTests PRIVATE carta-himd/MacIOUSBHostBot.mm)
         target_link_libraries(CartaHiMdTransportTests PRIVATE
             "${CARTA_LIBUSB_LIBRARY}"
-            "-framework IOKit" "-framework CoreFoundation" "-framework DiskArbitration")
+            "-framework IOKit" "-framework CoreFoundation" "-framework DiskArbitration"
+            "-framework IOUSBHost" "-framework Foundation")
         set_target_properties(CartaHiMdTransportTests PROPERTIES BUILD_RPATH "${CARTA_LIBUSB_LIBDIR}")
     elseif(WIN32)
         target_link_libraries(CartaHiMdTransportTests PRIVATE

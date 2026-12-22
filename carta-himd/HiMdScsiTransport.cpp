@@ -29,6 +29,7 @@
 #include <IOKit/storage/IOMedia.h>
 #include <mach/mach_port.h>
 #include <unistd.h>
+#include "MacIOUSBHostBot.h"
 #elif defined(__linux__)
 #include <fcntl.h>
 #include <scsi/sg.h>
@@ -339,6 +340,32 @@ class LibusbBotBackend final : public ScsiBackend {
     UsbBotSession session_;
 };
 
+class PipeBotBackend final : public ScsiBackend {
+  public:
+    PipeBotBackend(std::unique_ptr<IUsbBotPipe> pipe, std::uint8_t maxLun)
+        : pipe_(std::move(pipe)), session_(*pipe_, maxLun) {}
+
+    int reset(std::string& error) override { return session_.reset(error) ? 0 : -1; }
+
+    int execute(const std::uint8_t* cdb, int cdbLen, int direction, const std::uint8_t* dataIn,
+                int dataInLen, std::uint8_t* dataOut, int dataOutMaxLen,
+                std::string& error) override {
+        return executeChunkedScsiCommand(
+            cdb, cdbLen, direction, dataIn, dataInLen, dataOut, dataOutMaxLen,
+            kDefaultMaxScsiTransferBytes,
+            [this](const std::uint8_t* chunkCdb, int chunkCdbLen, int dir, const std::uint8_t* in,
+                   int inLen, std::uint8_t* out, int outMaxLen, std::string& err) {
+                return session_.executeCommand(chunkCdb, chunkCdbLen, dir, in, inLen, out,
+                                               outMaxLen, err);
+            },
+            error);
+    }
+
+  private:
+    std::unique_ptr<IUsbBotPipe> pipe_;
+    UsbBotSession session_;
+};
+
 #if defined(__APPLE__)
 std::uint32_t macLocationFromLibusbDevice(libusb_device* dev) noexcept {
     const std::uint32_t bus = static_cast<std::uint32_t>(libusb_get_bus_number(dev));
@@ -399,6 +426,80 @@ std::vector<HiMdPhysicalDeviceInfo> enumerateLibusbHiMdDevices(
     return out;
 }
 
+#if defined(LIBUSB_API_VERSION) && LIBUSB_API_VERSION >= 0x01000107
+std::mutex gLibusbLogMutex;
+std::string gLibusbLogBuffer;
+
+void LIBUSB_CALL captureLibusbLog(libusb_context* /*ctx*/, enum libusb_log_level level,
+                                  const char* str) {
+    if (!str) {
+        return;
+    }
+    const bool keep = (level == LIBUSB_LOG_LEVEL_ERROR || level == LIBUSB_LOG_LEVEL_WARNING ||
+                       std::strstr(str, "darwin_") != nullptr);
+    if (!keep) {
+        return;
+    }
+    std::string line(str);
+    while (!line.empty() && (line.back() == '\n' || line.back() == '\r')) {
+        line.pop_back();
+    }
+    for (char& ch : line) {
+        if (ch == '\n' || ch == '\r') {
+            ch = ' ';
+        }
+    }
+    if (line.empty()) {
+        return;
+    }
+    std::lock_guard<std::mutex> lk(gLibusbLogMutex);
+    constexpr std::size_t kMaxCaptureLen = 600u;
+    if (gLibusbLogBuffer.size() >= kMaxCaptureLen) {
+        return;
+    }
+    if (!gLibusbLogBuffer.empty()) {
+        gLibusbLogBuffer += " | ";
+    }
+    const std::size_t room = kMaxCaptureLen - gLibusbLogBuffer.size();
+    if (line.size() > room) {
+        gLibusbLogBuffer.append(line, 0u, room);
+    } else {
+        gLibusbLogBuffer += line;
+    }
+}
+
+class ScopedLibusbLogCapture {
+  public:
+    explicit ScopedLibusbLogCapture(libusb_context* ctx) : ctx_(ctx) {
+        {
+            std::lock_guard<std::mutex> lk(gLibusbLogMutex);
+            gLibusbLogBuffer.clear();
+        }
+        if (ctx_) {
+            (void)libusb_set_option(ctx_, LIBUSB_OPTION_LOG_LEVEL, LIBUSB_LOG_LEVEL_INFO);
+            libusb_set_log_cb(ctx_, captureLibusbLog, LIBUSB_LOG_CB_CONTEXT);
+        }
+    }
+
+    ~ScopedLibusbLogCapture() { stop(); }
+
+    void stop() {
+        if (ctx_) {
+            libusb_set_log_cb(ctx_, nullptr, LIBUSB_LOG_CB_CONTEXT);
+            ctx_ = nullptr;
+        }
+    }
+
+    std::string captured() const {
+        std::lock_guard<std::mutex> lk(gLibusbLogMutex);
+        return gLibusbLogBuffer;
+    }
+
+  private:
+    libusb_context* ctx_ = nullptr;
+};
+#endif
+
 std::unique_ptr<ScsiBackend> openLibusbBotBackend(std::uint16_t wantVid, std::uint16_t wantPid,
                                                   int wantBus, int wantAddr,
                                                   std::uint32_t wantLocationId,
@@ -409,10 +510,40 @@ std::unique_ptr<ScsiBackend> openLibusbBotBackend(std::uint16_t wantVid, std::ui
         error = "libusb_init failed while opening Hi-MD device.";
         return nullptr;
     }
+    const libusb_version* lv = libusb_get_version();
+    const std::string libusbVer =
+        lv ? (std::to_string(lv->major) + "." + std::to_string(lv->minor) + "." +
+              std::to_string(lv->micro))
+           : std::string("?");
+#if defined(LIBUSB_API_VERSION) && LIBUSB_API_VERSION >= 0x01000107
+    ScopedLibusbLogCapture logCapture(ctx);
+    auto appendLibusbLogs = [&](std::string& target, bool hasKdrv, int kdrv) {
+        const std::string logs = logCapture.captured();
+        target += " [libusb " + libusbVer;
+        if (hasKdrv) {
+            target += ", kdrv=" + std::to_string(kdrv);
+        }
+        if (!logs.empty()) {
+            target += ": " + logs;
+        }
+        target += "]";
+    };
+#else
+    auto appendLibusbLogs = [&](std::string& target, bool hasKdrv, int kdrv) {
+        target += " [libusb " + libusbVer;
+        if (hasKdrv) {
+            target += ", kdrv=" + std::to_string(kdrv);
+        }
+        target += "]";
+    };
+#endif
 
     libusb_device** list = nullptr;
     const ssize_t count = libusb_get_device_list(ctx, &list);
     if (count < 0 || !list) {
+#if defined(LIBUSB_API_VERSION) && LIBUSB_API_VERSION >= 0x01000107
+        logCapture.stop();
+#endif
         libusb_exit(ctx);
         error = "libusb_get_device_list failed while opening Hi-MD device.";
         return nullptr;
@@ -458,6 +589,9 @@ std::unique_ptr<ScsiBackend> openLibusbBotBackend(std::uint16_t wantVid, std::ui
 
     if (!chosen) {
         libusb_free_device_list(list, 1);
+#if defined(LIBUSB_API_VERSION) && LIBUSB_API_VERSION >= 0x01000107
+        logCapture.stop();
+#endif
         libusb_exit(ctx);
         error = "Physical Hi-MD USB device is no longer connected.";
         return nullptr;
@@ -466,6 +600,9 @@ std::unique_ptr<ScsiBackend> openLibusbBotBackend(std::uint16_t wantVid, std::ui
     LibusbEndpointPair eps;
     if (!findBotInterface(chosen, eps)) {
         libusb_free_device_list(list, 1);
+#if defined(LIBUSB_API_VERSION) && LIBUSB_API_VERSION >= 0x01000107
+        logCapture.stop();
+#endif
         libusb_exit(ctx);
         error = "Hi-MD device does not expose a USB Mass Storage Bulk-Only interface.";
         return nullptr;
@@ -476,7 +613,6 @@ std::unique_ptr<ScsiBackend> openLibusbBotBackend(std::uint16_t wantVid, std::ui
     libusb_free_device_list(list, 1);
 
     if (openRc != 0 || !handle) {
-        libusb_exit(ctx);
         std::ostringstream oss;
         oss << "Failed opening Hi-MD USB device ("
             << libusb_strerror(static_cast<libusb_error>(openRc)) << ").";
@@ -488,9 +624,15 @@ std::unique_ptr<ScsiBackend> openLibusbBotBackend(std::uint16_t wantVid, std::ui
         (void)bsdHint;
 #endif
         error = oss.str();
+        appendLibusbLogs(error, false, 0);
+#if defined(LIBUSB_API_VERSION) && LIBUSB_API_VERSION >= 0x01000107
+        logCapture.stop();
+#endif
+        libusb_exit(ctx);
         return nullptr;
     }
 
+    const int kdrv = libusb_kernel_driver_active(handle, static_cast<int>(eps.interfaceNumber));
     (void)libusb_set_auto_detach_kernel_driver(handle, 1);
     const int claimRc = libusb_claim_interface(handle, static_cast<int>(eps.interfaceNumber));
     if (claimRc != 0) {
@@ -508,11 +650,19 @@ std::unique_ptr<ScsiBackend> openLibusbBotBackend(std::uint16_t wantVid, std::ui
                    "run with sudo (or grant admin privileges) to capture the Hi-MD device.";
         }
 #endif
+        error = oss.str();
+        appendLibusbLogs(error, true, kdrv);
+#if defined(LIBUSB_API_VERSION) && LIBUSB_API_VERSION >= 0x01000107
+        logCapture.stop();
+#endif
         libusb_close(handle);
         libusb_exit(ctx);
-        error = oss.str();
         return nullptr;
     }
+
+#if defined(LIBUSB_API_VERSION) && LIBUSB_API_VERSION >= 0x01000107
+    logCapture.stop();
+#endif
 
     std::uint8_t maxLunByte = 0;
     const int lunRc = libusb_control_transfer(
@@ -593,6 +743,7 @@ struct MacHiMdRegistryMatch {
     std::string name;
     std::string bsdWholeDisk;
     io_service_t scsiService = IO_OBJECT_NULL;
+    io_service_t usbService = IO_OBJECT_NULL;
 
     MacHiMdRegistryMatch() = default;
     MacHiMdRegistryMatch(const MacHiMdRegistryMatch&) = delete;
@@ -604,12 +755,17 @@ struct MacHiMdRegistryMatch {
           id(std::move(other.id)),
           name(std::move(other.name)),
           bsdWholeDisk(std::move(other.bsdWholeDisk)),
-          scsiService(other.scsiService) {
+          scsiService(other.scsiService),
+          usbService(other.usbService) {
         other.scsiService = IO_OBJECT_NULL;
+        other.usbService = IO_OBJECT_NULL;
     }
     ~MacHiMdRegistryMatch() {
         if (scsiService != IO_OBJECT_NULL) {
             IOObjectRelease(scsiService);
+        }
+        if (usbService != IO_OBJECT_NULL) {
+            IOObjectRelease(usbService);
         }
     }
 };
@@ -619,6 +775,59 @@ std::string formatMacDeviceId(std::uint16_t vid, std::uint16_t pid, std::uint32_
     std::snprintf(buf, sizeof(buf), "macos:%04x:%04x:%08x", static_cast<unsigned>(vid),
                   static_cast<unsigned>(pid), static_cast<unsigned>(locId));
     return std::string(buf);
+}
+
+std::string describeMacUsbTree(io_service_t usbDev) {
+    if (usbDev == IO_OBJECT_NULL) {
+        return "none";
+    }
+    io_iterator_t iter = IO_OBJECT_NULL;
+    if (IORegistryEntryGetChildIterator(usbDev, kIOServicePlane, &iter) != KERN_SUCCESS ||
+        iter == IO_OBJECT_NULL) {
+        return "none";
+    }
+    std::ostringstream oss;
+    int emitted = 0;
+    constexpr int kMaxEntries = 12;
+    auto emitSep = [&] {
+        if (emitted > 0) {
+            oss << ", ";
+        }
+        ++emitted;
+    };
+    io_registry_entry_t child = IO_OBJECT_NULL;
+    while ((child = IOIteratorNext(iter)) != IO_OBJECT_NULL) {
+        if (emitted < kMaxEntries) {
+            io_name_t cls{};
+            const std::string cName =
+                (IOObjectGetClass(child, cls) == KERN_SUCCESS) ? cls : "?";
+            io_iterator_t subIter = IO_OBJECT_NULL;
+            bool hadSub = false;
+            if (IORegistryEntryGetChildIterator(child, kIOServicePlane, &subIter) == KERN_SUCCESS &&
+                subIter != IO_OBJECT_NULL) {
+                io_registry_entry_t sub = IO_OBJECT_NULL;
+                while ((sub = IOIteratorNext(subIter)) != IO_OBJECT_NULL) {
+                    if (emitted < kMaxEntries) {
+                        io_name_t subCls{};
+                        const std::string sName =
+                            (IOObjectGetClass(sub, subCls) == KERN_SUCCESS) ? subCls : "?";
+                        emitSep();
+                        oss << cName << "->" << sName;
+                        hadSub = true;
+                    }
+                    IOObjectRelease(sub);
+                }
+                IOObjectRelease(subIter);
+            }
+            if (!hadSub && emitted < kMaxEntries) {
+                emitSep();
+                oss << cName;
+            }
+        }
+        IOObjectRelease(child);
+    }
+    IOObjectRelease(iter);
+    return emitted == 0 ? "none" : oss.str();
 }
 
 std::vector<MacHiMdRegistryMatch> scanMacHiMdUsbServices() {
@@ -656,6 +865,10 @@ std::vector<MacHiMdRegistryMatch> scanMacHiMdUsbServices() {
                         m.locationId = loc32;
                         m.id = devId;
                         m.name = known->name;
+                        if (IOObjectConformsTo(usbDev, "IOUSBHostDevice")) {
+                            IOObjectRetain(usbDev);
+                            m.usbService = usbDev;
+                        }
 
                         io_iterator_t childIter = IO_OBJECT_NULL;
                         if (IORegistryEntryCreateIterator(
@@ -2093,7 +2306,11 @@ std::unique_ptr<PhysicalHiMdHandle> PhysicalHiMdHandle::open(const std::string& 
                    containsInsensitive(msg, "resource busy") ||
                    containsInsensitive(msg, "no such device") ||
                    containsInsensitive(msg, "pipe error") ||
-                   containsInsensitive(msg, "not found");
+                   containsInsensitive(msg, "not found") ||
+                   containsInsensitive(msg, "0xe00002c0") ||
+                   containsInsensitive(msg, "0xe00002d5") ||
+                   containsInsensitive(msg, "0xe00002d8") ||
+                   containsInsensitive(msg, "interface service not published");
         };
 
         for (int attempt = 0; attempt < 10; ++attempt) {
@@ -2158,6 +2375,21 @@ std::unique_ptr<PhysicalHiMdHandle> PhysicalHiMdHandle::open(const std::string& 
                 } else {
                     macDiag << ", scsiService=none";
                 }
+                macDiag << ", usbService=" << (m.usbService != IO_OBJECT_NULL ? "found" : "none");
+                if (::geteuid() == 0 && m.usbService != IO_OBJECT_NULL) {
+                    std::uint8_t maxLun = 0;
+                    std::string hostErr;
+                    auto hostPipe = openMacIOUSBHostBotPipe(m.usbService, maxLun, hostErr);
+                    if (hostPipe) {
+                        auto impl = std::make_unique<Impl>();
+                        impl->backend =
+                            std::make_unique<PipeBotBackend>(std::move(hostPipe), maxLun);
+                        return std::make_unique<PhysicalHiMdHandle>(std::move(impl));
+                    }
+                    macDiag << ", iousbhost=FAIL(" << hostErr << ")";
+                } else if (::geteuid() != 0) {
+                    macDiag << ", iousbhost=skipped(non-root)";
+                }
                 // Path B: fall back to libusb USB Mass Storage BOT
                 auto backend = openLibusbBotBackend(m.vendorId, m.productId, -1, -1, m.locationId,
                                                     m.bsdWholeDisk, error);
@@ -2166,6 +2398,9 @@ std::unique_ptr<PhysicalHiMdHandle> PhysicalHiMdHandle::open(const std::string& 
                         bool ignored = false;
                         std::string remountErr;
                         (void)setBsdWholeDiskMountState(m.bsdWholeDisk, true, ignored, remountErr);
+                    }
+                    if (m.usbService != IO_OBJECT_NULL) {
+                        macDiag << ", tree=[" << describeMacUsbTree(m.usbService) << "]";
                     }
                     error += " [macOS SCSI: " + macDiag.str() + "]";
                     break;

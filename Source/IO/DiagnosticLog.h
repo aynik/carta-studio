@@ -19,6 +19,10 @@
 #include <sstream>
 #include <string>
 
+#ifndef CARTA_STUDIO_VERSION
+#define CARTA_STUDIO_VERSION "dev"
+#endif
+
 namespace carta {
 
 namespace detail {
@@ -80,7 +84,8 @@ inline void ensureDiagnosticLogInitLocked(DiagnosticLogState& state) {
     state.logFile = resolveDiagnosticLogFileLocked();
     state.logFile.getParentDirectory().createDirectory();
     std::ostringstream banner;
-    banner << "[" << currentIsoTimestamp() << "] [system] Carta Studio session started | OS="
+    banner << "[" << currentIsoTimestamp() << "] [system] Carta Studio " << CARTA_STUDIO_VERSION
+           << " session started | OS="
            << juce::SystemStats::getOperatingSystemName().toStdString()
            << " | CPU=" << juce::SystemStats::getCpuModel().toStdString()
            << " (" << juce::SystemStats::getNumCpus() << " cores)";
@@ -118,6 +123,7 @@ inline std::string formatDiagnosticBundle(const std::string& extraContext) {
 
     std::ostringstream out;
     out << "=== Carta Studio Diagnostic Log ===\n";
+    out << "Version: " << CARTA_STUDIO_VERSION << "\n";
     out << "Generated: " << detail::currentIsoTimestamp() << "\n";
     out << "OS: " << juce::SystemStats::getOperatingSystemName().toStdString() << "\n";
     out << "CPU: " << juce::SystemStats::getCpuModel().toStdString() << " ("
