@@ -2313,8 +2313,11 @@ std::unique_ptr<PhysicalHiMdHandle> PhysicalHiMdHandle::open(const std::string& 
                    containsInsensitive(msg, "interface service not published");
         };
 
+        bool hostTried = false;
+        std::string hostDiag;
         for (int attempt = 0; attempt < 10; ++attempt) {
             bool foundMatch = false;
+            bool retryAfterHost = false;
             error.clear();
             auto macMatches = scanMacHiMdUsbServices();
             for (auto& m : macMatches) {
@@ -2376,7 +2379,8 @@ std::unique_ptr<PhysicalHiMdHandle> PhysicalHiMdHandle::open(const std::string& 
                     macDiag << ", scsiService=none";
                 }
                 macDiag << ", usbService=" << (m.usbService != IO_OBJECT_NULL ? "found" : "none");
-                if (::geteuid() == 0 && m.usbService != IO_OBJECT_NULL) {
+                if (::geteuid() == 0 && m.usbService != IO_OBJECT_NULL && !hostTried) {
+                    hostTried = true;
                     std::uint8_t maxLun = 0;
                     std::string hostErr;
                     auto hostPipe = openMacIOUSBHostBotPipe(m.usbService, maxLun, hostErr);
@@ -2386,7 +2390,18 @@ std::unique_ptr<PhysicalHiMdHandle> PhysicalHiMdHandle::open(const std::string& 
                             std::make_unique<PipeBotBackend>(std::move(hostPipe), maxLun);
                         return std::make_unique<PhysicalHiMdHandle>(std::move(impl));
                     }
-                    macDiag << ", iousbhost=FAIL(" << hostErr << ")";
+                    hostDiag = "iousbhost=FAIL(" + hostErr + ")";
+                    // Releasing the capture resets the device; wait for it to
+                    // re-enumerate before trying libusb on a fresh registry entry.
+                    if (didUnmount) {
+                        bool ignored = false;
+                        std::string remountErr;
+                        (void)setBsdWholeDiskMountState(m.bsdWholeDisk, true, ignored, remountErr);
+                    }
+                    retryAfterHost = true;
+                    break;
+                } else if (hostTried) {
+                    macDiag << ", " << hostDiag << ", libusb-after-reenum";
                 } else if (::geteuid() != 0) {
                     macDiag << ", iousbhost=skipped(non-root)";
                 }
@@ -2409,9 +2424,32 @@ std::unique_ptr<PhysicalHiMdHandle> PhysicalHiMdHandle::open(const std::string& 
                 impl->backend = std::move(backend);
                 return std::make_unique<PhysicalHiMdHandle>(std::move(impl));
             }
+            if (retryAfterHost) {
+                // Wait up to ~8 s for the device to come back after capture release.
+                const auto reenumDeadline =
+                    std::chrono::steady_clock::now() + std::chrono::seconds(8);
+                std::this_thread::sleep_for(std::chrono::milliseconds(750));
+                while (std::chrono::steady_clock::now() < reenumDeadline) {
+                    bool back = false;
+                    for (auto& m2 : scanMacHiMdUsbServices()) {
+                        if (m2.id == deviceId && !m2.bsdWholeDisk.empty()) {
+                            back = true;
+                            break;
+                        }
+                    }
+                    if (back) {
+                        break;
+                    }
+                    std::this_thread::sleep_for(std::chrono::milliseconds(250));
+                }
+                continue;
+            }
             if (attempt < 9 && (!foundMatch || isTransientMacReenumError(error))) {
                 std::this_thread::sleep_for(std::chrono::milliseconds(250));
                 continue;
+            }
+            if (!hostDiag.empty() && error.find("iousbhost=") == std::string::npos) {
+                error += " [" + hostDiag + "]";
             }
             if (!foundMatch && error.empty()) {
                 error = "Physical Hi-MD device not found: " + deviceId;

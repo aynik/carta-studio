@@ -241,7 +241,7 @@ add_dependencies(CartaStudio CartaPorfforCodecs carta-netmd carta-himd)
 carta_link_porffor_codecs(CartaStudio)
 if(APPLE)
     target_sources(CartaStudio PRIVATE Source/Platform/NativeSavePrompt_mac.mm)
-    target_link_libraries(CartaStudio PRIVATE "-framework AppKit")
+    target_link_libraries(CartaStudio PRIVATE "-framework AppKit" "-framework Security")
     set_target_properties(CartaStudio PROPERTIES
         BUILD_RPATH "${CARTA_PORFFOR_LIB_DIR};@executable_path/../Frameworks"
         INSTALL_RPATH "@executable_path/../Frameworks")
@@ -437,7 +437,9 @@ if(BUILD_TESTING)
         target_compile_definitions(CartaComponentTests PRIVATE CARTA_STUDIO_COMPONENT_TEST=1 JUCE_MODAL_LOOPS_PERMITTED=1 JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0)
         target_link_libraries(CartaComponentTests PRIVATE juce::juce_audio_utils juce::juce_gui_extra juce::juce_dsp juce::juce_cryptography PUBLIC juce::juce_recommended_config_flags juce::juce_recommended_warning_flags)
         carta_link_porffor_codecs(CartaComponentTests)
-        if(WIN32)
+        if(APPLE)
+            target_link_libraries(CartaComponentTests PRIVATE "-framework Security")
+        elseif(WIN32)
             target_link_libraries(CartaComponentTests PRIVATE shell32)
             add_custom_command(TARGET CartaComponentTests POST_BUILD
                 COMMAND ${CMAKE_COMMAND} -E copy_if_different "$<TARGET_FILE:carta-netmd>" "$<TARGET_FILE:carta-himd>" "$<TARGET_FILE_DIR:CartaComponentTests>/"
@@ -517,7 +519,9 @@ if(BUILD_TESTING)
     target_link_libraries(CartaHiMdBridgeTests PRIVATE juce::juce_audio_formats juce::juce_dsp juce::juce_graphics juce::juce_cryptography
         PUBLIC juce::juce_recommended_config_flags juce::juce_recommended_warning_flags)
     carta_link_porffor_codecs(CartaHiMdBridgeTests)
-    if(WIN32)
+    if(APPLE)
+        target_link_libraries(CartaHiMdBridgeTests PRIVATE "-framework Security")
+    elseif(WIN32)
         target_link_libraries(CartaHiMdBridgeTests PRIVATE shell32)
         add_custom_command(TARGET CartaHiMdBridgeTests POST_BUILD
             COMMAND ${CMAKE_COMMAND} -E copy_if_different "$<TARGET_FILE:carta-himd>" "$<TARGET_FILE_DIR:CartaHiMdBridgeTests>/"

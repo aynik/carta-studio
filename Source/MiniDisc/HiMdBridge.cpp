@@ -47,6 +47,10 @@
 #include <sys/un.h>
 #include <sys/wait.h>
 #include <unistd.h>
+#if defined(__APPLE__)
+#include <Security/Authorization.h>
+#include <Security/AuthorizationTags.h>
+#endif
 #endif
 
 namespace carta {
@@ -171,7 +175,7 @@ std::string generateSessionTokenHex() {
     return out;
 }
 
-#if !defined(_WIN32)
+#if defined(__linux__)
 std::string quotePosixShellArg(const std::string& s) {
     std::string out = "'";
     for (char c : s) {
@@ -182,20 +186,6 @@ std::string quotePosixShellArg(const std::string& s) {
         }
     }
     out.push_back('\'');
-    return out;
-}
-#endif
-
-#if defined(__APPLE__)
-std::string escapeAppleScriptString(const std::string& s) {
-    std::string out;
-    out.reserve(s.size() + 16);
-    for (char c : s) {
-        if (c == '\\' || c == '"') {
-            out.push_back('\\');
-        }
-        out.push_back(c);
-    }
     return out;
 }
 #endif
@@ -956,6 +946,70 @@ class PersistentElevatedHiMdSession final {
             }
             directPid_ = child;
         } else {
+#if defined(__APPLE__)
+            (void)elevLogPath;
+            AuthorizationRef authRef = nullptr;
+            OSStatus authSt = AuthorizationCreate(nullptr, kAuthorizationEmptyEnvironment,
+                                                  kAuthorizationFlagDefaults, &authRef);
+            if (authSt != errAuthorizationSuccess || authRef == nullptr) {
+                (void)::unlink(sockPath.c_str());
+                error = "Failed initializing macOS authorization session (OSStatus " +
+                        std::to_string(static_cast<int>(authSt)) + ").";
+                logDiagnostic("himd-elev", error);
+                return false;
+            }
+
+            AuthorizationItem rightItem{kAuthorizationRightExecute, helperPath.size(),
+                                        const_cast<char*>(helperPath.c_str()), 0};
+            AuthorizationRights rights{1, &rightItem};
+            static constexpr const char* kPromptText =
+                "Carta Studio needs administrator access to communicate with your Sony Hi-MD "
+                "recorder over USB.\n\n";
+            AuthorizationItem envItem{kAuthorizationEnvironmentPrompt, std::strlen(kPromptText),
+                                      const_cast<char*>(kPromptText), 0};
+            AuthorizationEnvironment env{1, &envItem};
+            authSt = AuthorizationCopyRights(
+                authRef, &rights, &env,
+                kAuthorizationFlagDefaults | kAuthorizationFlagInteractionAllowed |
+                    kAuthorizationFlagPreAuthorize | kAuthorizationFlagExtendRights,
+                nullptr);
+            logDiagnostic("himd-elev", "AuthorizationCopyRights status=" +
+                                           std::to_string(static_cast<int>(authSt)));
+            if (authSt != errAuthorizationSuccess) {
+                AuthorizationFree(authRef, kAuthorizationFlagDefaults);
+                (void)::unlink(sockPath.c_str());
+                if (authSt == errAuthorizationCanceled) {
+                    error = "Hi-MD administrator authorization was canceled.";
+                } else {
+                    error = "Hi-MD administrator authorization failed (OSStatus " +
+                            std::to_string(static_cast<int>(authSt)) + ").";
+                }
+                return false;
+            }
+
+            std::vector<char*> toolArgs;
+            toolArgs.reserve(baseArgs.size());
+            for (std::size_t i = 1; i < baseArgs.size(); ++i) {
+                toolArgs.push_back(const_cast<char*>(baseArgs[i].c_str()));
+            }
+            toolArgs.push_back(nullptr);
+
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+            authSt = AuthorizationExecuteWithPrivileges(authRef, helperPath.c_str(),
+                                                        kAuthorizationFlagDefaults,
+                                                        toolArgs.data(), nullptr);
+#pragma clang diagnostic pop
+            AuthorizationFree(authRef, kAuthorizationFlagDefaults);
+            logDiagnostic("himd-elev", "AuthorizationExecuteWithPrivileges status=" +
+                                           std::to_string(static_cast<int>(authSt)));
+            if (authSt != errAuthorizationSuccess) {
+                (void)::unlink(sockPath.c_str());
+                error = "Failed launching elevated Hi-MD helper (OSStatus " +
+                        std::to_string(static_cast<int>(authSt)) + ").";
+                return false;
+            }
+#elif defined(__linux__)
             std::string shellCmd;
             for (std::size_t i = 0; i < baseArgs.size(); ++i) {
                 if (i > 0) {
@@ -982,21 +1036,10 @@ class PersistentElevatedHiMdSession final {
                 ::dup2(errPipe[1], STDOUT_FILENO);
                 ::close(errPipe[0]);
                 ::close(errPipe[1]);
-#if defined(__APPLE__)
-                const std::string script =
-                    "do shell script \"" + escapeAppleScriptString(shellCmd) +
-                    "\" with administrator privileges with prompt "
-                    "\"Carta Studio needs administrator access to communicate with your Sony Hi-MD "
-                    "recorder over USB.\"";
-                char* argv[] = {const_cast<char*>("/usr/bin/osascript"), const_cast<char*>("-e"),
-                                const_cast<char*>(script.c_str()), nullptr};
-                ::execv("/usr/bin/osascript", argv);
-#elif defined(__linux__)
                 char* argv[] = {const_cast<char*>("/usr/bin/pkexec"), const_cast<char*>("/bin/sh"),
                                 const_cast<char*>("-c"), const_cast<char*>(shellCmd.c_str()),
                                 nullptr};
                 ::execv("/usr/bin/pkexec", argv);
-#endif
                 ::_exit(127);
             }
             ::close(errPipe[1]);
@@ -1030,16 +1073,6 @@ class PersistentElevatedHiMdSession final {
                                            (promptOut.empty() ? "" : (" out=" + promptOut)));
             if (exitCode != 0) {
                 (void)::unlink(sockPath.c_str());
-#if defined(__APPLE__)
-                if (containsCaseInsensitive(promptOut, "user canceled") ||
-                    containsCaseInsensitive(promptOut, "-128")) {
-                    error = "Hi-MD administrator authorization was canceled.";
-                } else {
-                    error = promptOut.empty()
-                                ? "Hi-MD administrator authorization failed."
-                                : ("Hi-MD administrator authorization failed: " + promptOut);
-                }
-#elif defined(__linux__)
                 if (exitCode == 126 || exitCode == 127 ||
                     containsCaseInsensitive(promptOut, "dismissed")) {
                     error = "Hi-MD administrator authorization was canceled or pkexec is "
@@ -1049,11 +1082,14 @@ class PersistentElevatedHiMdSession final {
                                 ? "Hi-MD administrator authorization failed."
                                 : ("Hi-MD administrator authorization failed: " + promptOut);
                 }
-#else
-                error = "Hi-MD administrator authorization is not supported on this platform.";
-#endif
                 return false;
             }
+#else
+            (void)elevLogPath;
+            (void)::unlink(sockPath.c_str());
+            error = "Hi-MD administrator authorization is not supported on this platform.";
+            return false;
+#endif
         }
 
         const auto connectStart = std::chrono::steady_clock::now();

@@ -462,62 +462,93 @@ std::unique_ptr<IUsbBotPipe> openMacIOUSBHostBotPipe(io_service_t usbDeviceServi
             return nullptr;
         }
 
-        nsErr = nil;
-        const BOOL cfgOk = [hostDev configureWithValue:botCfg.configValue
-                                       matchInterfaces:NO
-                                                 error:&nsErr];
-        if (!cfgOk) {
-            cleanupDev();
-            error = "configureWithValue(" + std::to_string(botCfg.configValue) +
-                    ", matchInterfaces=NO) failed: " + formatNsError(nsErr);
-            return nullptr;
-        }
-
         IOUSBHostInterface* hostIface = nil;
-        std::string lastIfaceErr;
-        const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(2000);
-        while (hostIface == nil && std::chrono::steady_clock::now() < deadline) {
-            io_iterator_t childIter = IO_OBJECT_NULL;
-            if (IORegistryEntryGetChildIterator(hostDev.ioService, kIOServicePlane, &childIter) ==
-                    KERN_SUCCESS &&
-                childIter != IO_OBJECT_NULL) {
-                io_registry_entry_t child = IO_OBJECT_NULL;
-                while ((child = IOIteratorNext(childIter)) != IO_OBJECT_NULL) {
-                    if (hostIface == nil && IOObjectConformsTo(child, "IOUSBHostInterface")) {
-                        std::uint32_t ifNum = 0;
-                        if (readChildU32(child, CFSTR("bInterfaceNumber"), ifNum) &&
-                            ifNum == botCfg.interfaceNumber) {
-                            NSError* ifaceErr = nil;
-                            hostIface = [[IOUSBHostInterface alloc]
-                                initWithIOService:child
-                                          options:IOUSBHostObjectInitOptionsNone
-                                            queue:nil
-                                            error:&ifaceErr
-                                  interestHandler:nil];
-                            if (hostIface == nil) {
-                                lastIfaceErr = formatNsError(ifaceErr);
+
+        // Poll the captured device's children for the BOT interface and try to open it.
+        auto tryOpenIface = [&](int timeoutMs, std::string& lastIfaceErr) -> bool {
+            lastIfaceErr.clear();
+            int attempts = 0;
+            const auto deadline =
+                std::chrono::steady_clock::now() + std::chrono::milliseconds(timeoutMs);
+            while (hostIface == nil && std::chrono::steady_clock::now() < deadline) {
+                io_iterator_t childIter = IO_OBJECT_NULL;
+                if (IORegistryEntryGetChildIterator(hostDev.ioService, kIOServicePlane,
+                                                    &childIter) == KERN_SUCCESS &&
+                    childIter != IO_OBJECT_NULL) {
+                    io_registry_entry_t child = IO_OBJECT_NULL;
+                    while ((child = IOIteratorNext(childIter)) != IO_OBJECT_NULL) {
+                        if (hostIface == nil && IOObjectConformsTo(child, "IOUSBHostInterface")) {
+                            std::uint32_t ifNum = 0;
+                            if (readChildU32(child, CFSTR("bInterfaceNumber"), ifNum) &&
+                                ifNum == botCfg.interfaceNumber) {
+                                mach_timespec_t quiet{0, 300000000};
+                                (void)IOServiceWaitQuiet(child, &quiet);
+                                ++attempts;
+                                NSError* ifaceErr = nil;
+                                hostIface = [[IOUSBHostInterface alloc]
+                                    initWithIOService:child
+                                              options:IOUSBHostObjectInitOptionsNone
+                                                queue:nil
+                                                error:&ifaceErr
+                                      interestHandler:nil];
+                                if (hostIface == nil) {
+                                    lastIfaceErr = formatNsError(ifaceErr);
+                                }
                             }
                         }
+                        IOObjectRelease(child);
+                        if (hostIface != nil) {
+                            break;
+                        }
                     }
-                    IOObjectRelease(child);
-                    if (hostIface != nil) {
-                        break;
-                    }
+                    IOObjectRelease(childIter);
                 }
-                IOObjectRelease(childIter);
+                if (hostIface == nil) {
+                    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+                }
             }
             if (hostIface == nil) {
-                std::this_thread::sleep_for(std::chrono::milliseconds(25));
+                if (lastIfaceErr.empty()) {
+                    lastIfaceErr = "interface service not published";
+                }
+                lastIfaceErr += " (tries=" + std::to_string(attempts) + ", children=[" +
+                                describeHostDeviceChildren(hostDev.ioService) + "])";
+            }
+            return hostIface != nil;
+        };
+
+        // Strategy 1: capture already terminated the mass storage driver; open the
+        // existing interface without reconfiguring the device.
+        std::string stepLog;
+        std::string ifaceErr;
+        if (!tryOpenIface(1000, ifaceErr)) {
+            stepLog += "preconfig: " + ifaceErr;
+
+            // Strategy 2/3: reconfigure without and then with interface matching.
+            const BOOL matchModes[2] = {NO, YES};
+            for (const BOOL matchMode : matchModes) {
+                nsErr = nil;
+                const BOOL cfgOk = [hostDev configureWithValue:botCfg.configValue
+                                               matchInterfaces:matchMode
+                                                         error:&nsErr];
+                const std::string label = std::string("cfg(") +
+                                          std::to_string(botCfg.configValue) +
+                                          (matchMode ? ",match=YES)" : ",match=NO)");
+                if (!cfgOk) {
+                    stepLog += "; " + label + " failed: " + formatNsError(nsErr);
+                    continue;
+                }
+                if (tryOpenIface(2000, ifaceErr)) {
+                    break;
+                }
+                stepLog += "; " + label + ": " + ifaceErr;
             }
         }
 
         if (hostIface == nil) {
-            const std::string children = describeHostDeviceChildren(hostDev.ioService);
             cleanupDev();
             error = "open IOUSBHostInterface #" + std::to_string(botCfg.interfaceNumber) +
-                    " failed: " +
-                    (lastIfaceErr.empty() ? "interface service not published" : lastIfaceErr) +
-                    ", children=[" + children + "]";
+                    " failed: " + stepLog;
             return nullptr;
         }
 
