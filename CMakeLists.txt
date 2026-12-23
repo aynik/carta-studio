@@ -2,7 +2,7 @@ cmake_minimum_required(VERSION 3.22)
 if(APPLE AND NOT CMAKE_OSX_DEPLOYMENT_TARGET)
     set(CMAKE_OSX_DEPLOYMENT_TARGET "11.0" CACHE STRING "Minimum macOS deployment version")
 endif()
-project(CartaStudio VERSION 0.6.9 LANGUAGES C CXX)
+project(CartaStudio VERSION 0.6.10 LANGUAGES C CXX)
 add_compile_definitions(CARTA_STUDIO_VERSION="${PROJECT_VERSION}")
 
 include(FetchContent)
