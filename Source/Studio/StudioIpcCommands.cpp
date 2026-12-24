@@ -534,8 +534,9 @@ struct Studio::IpcRouter {
                 if (codecTok.isNotEmpty() && codecTok != "default" && codecTok != "clear") {
                     carta::MdCodecMode mode = d.defaultCodec;
                     if (!carta::parseMdCodecMode(codecTok.toStdString(), mode)) {
-                        return fail("Track codec must be sp-stereo, sp-mono, lp2, lp4, hi-sp, "
-                                    "hi-lp, pcm, or default.");
+                        return fail("Track codec must be sp-stereo, sp-mono, lp2, at3-105, lp4, "
+                                    "hi-sp, hi-lp, at3p-352/320/192/160/128/96/48, pcm, or "
+                                    "default.");
                     }
                     track.codecOverride = mode;
                 }
@@ -828,8 +829,8 @@ struct Studio::IpcRouter {
                     carta::MdCodecMode m = d.defaultCodec;
                     if (!carta::parseMdCodecMode(args[4].toStdString(), m)) {
                         return fail(
-                            "Track codec must be sp-stereo, sp-mono, lp2, lp4, hi-sp, hi-lp, pcm, "
-                            "clear, or keep.");
+                            "Track codec must be sp-stereo, sp-mono, lp2, at3-105, lp4, hi-sp, "
+                            "hi-lp, at3p-352/320/192/160/128/96/48, pcm, clear, or keep.");
                     }
                     if (m != currentEffCodec) {
                         return fail(
@@ -845,8 +846,8 @@ struct Studio::IpcRouter {
                     carta::MdCodecMode m = d.defaultCodec;
                     if (!carta::parseMdCodecMode(args[4].toStdString(), m)) {
                         return fail(
-                            "Track codec must be sp-stereo, sp-mono, lp2, lp4, hi-sp, hi-lp, pcm, "
-                            "clear, or keep.");
+                            "Track codec must be sp-stereo, sp-mono, lp2, at3-105, lp4, hi-sp, "
+                            "hi-lp, at3p-352/320/192/160/128/96/48, pcm, clear, or keep.");
                     }
                     nextTr.codecOverride = m;
                 }

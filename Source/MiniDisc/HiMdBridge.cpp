@@ -1710,16 +1710,6 @@ bool setHiMdGroupsUnlocked(const std::string& resolvedId, const std::vector<MdGr
                               useMockSess, /*allowElevationPrompt=*/true, nullptr, res, error);
 }
 
-MdCodecMode codecFromHiMdTrack(const std::string& encoding, int bitrate) noexcept {
-    if (encoding == "PCM" || encoding == "LPCM") {
-        return MdCodecMode::pcm;
-    }
-    if (encoding == "AT3" || encoding == "ATRAC3") {
-        return bitrate >= 100 ? MdCodecMode::lp2 : MdCodecMode::lp4;
-    }
-    return bitrate >= 192 ? MdCodecMode::hiSp : MdCodecMode::hiLp;
-}
-
 std::string preferredDiscTitle(const MdDisc& disc) {
     return !disc.halfWidthTitle.empty() ? disc.halfWidthTitle : disc.fullWidthTitle;
 }
@@ -1809,6 +1799,40 @@ bool trackHasAudioProcessingEdits(const Session& session, const MdTrack& track) 
 
 } // namespace
 
+MdCodecMode codecFromHiMdTrack(const std::string& encoding, int bitrate) noexcept {
+    if (encoding == "PCM" || encoding == "LPCM") {
+        return MdCodecMode::pcm;
+    }
+    if (encoding == "AT3" || encoding == "ATRAC3") {
+        if (bitrate >= 120) {
+            return MdCodecMode::lp2;
+        }
+        return bitrate >= 85 ? MdCodecMode::at3_105 : MdCodecMode::lp4;
+    }
+    if (bitrate >= 336) {
+        return MdCodecMode::at3p352;
+    }
+    if (bitrate >= 288) {
+        return MdCodecMode::at3p320;
+    }
+    if (bitrate >= 224) {
+        return MdCodecMode::hiSp;
+    }
+    if (bitrate >= 176) {
+        return MdCodecMode::at3p192;
+    }
+    if (bitrate >= 144) {
+        return MdCodecMode::at3p160;
+    }
+    if (bitrate >= 112) {
+        return MdCodecMode::at3p128;
+    }
+    if (bitrate >= 80) {
+        return MdCodecMode::at3p96;
+    }
+    return bitrate >= 56 ? MdCodecMode::hiLp : MdCodecMode::at3p48;
+}
+
 bool isHiMdTrackPreservedInPlace(const MdDisc& disc, const MdTrack& track, int* outSlot) {
     if (outSlot) {
         *outSlot = 0;
@@ -1876,9 +1900,17 @@ bool isHiMdTrackInPlaceSlice(const MdDisc& disc, const MdTrack& track, int* outS
     switch (reg.codec) {
     case MdCodecMode::hiSp:
     case MdCodecMode::hiLp:
+    case MdCodecMode::at3p352:
+    case MdCodecMode::at3p320:
+    case MdCodecMode::at3p192:
+    case MdCodecMode::at3p160:
+    case MdCodecMode::at3p128:
+    case MdCodecMode::at3p96:
+    case MdCodecMode::at3p48:
         samplesPerFrame = 2048LL;
         break;
     case MdCodecMode::lp2:
+    case MdCodecMode::at3_105:
     case MdCodecMode::lp4:
         samplesPerFrame = 1024LL;
         break;
@@ -2250,8 +2282,8 @@ HiMdPreflightReport preflightHiMdRecording(const MdDisc& disc,
         if (isStandardMdOnlyCodec(codec)) {
             report.error = "Track " + std::to_string(i + 1) + " uses Standard MD codec '" +
                            mdCodecModeToString(codec) +
-                           "', which is not supported on Hi-MD (use Hi-SP, Hi-LP, LP2, LP4, or "
-                           "PCM).";
+                           "', which is not supported on Hi-MD (use Hi-SP, Hi-LP, "
+                           "at3p-352/320/192/160/128/96/48, LP2, at3-105, LP4, or PCM).";
             return report;
         }
         int preservedSlot = 0;
@@ -2364,7 +2396,8 @@ bool recordHiMdDisc(const Session& session, const MdDisc& disc, const std::strin
         if (isStandardMdOnlyCodec(codec)) {
             error = "Track " + std::to_string(i + 1) + " uses Standard MD codec '" +
                     mdCodecModeToString(codec) +
-                    "', which is not supported on Hi-MD (use Hi-SP, Hi-LP, LP2, LP4, or PCM).";
+                    "', which is not supported on Hi-MD (use Hi-SP, Hi-LP, "
+                    "at3p-352/320/192/160/128/96/48, LP2, at3-105, LP4, or PCM).";
             return false;
         }
     }

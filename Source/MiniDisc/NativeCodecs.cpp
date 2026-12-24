@@ -86,9 +86,17 @@ constexpr AtracModeSpec kModeSpecs[] = {
     {"sp-stereo", "carta1", 0, 2, 44100, 512, 424, 212, "aea"},
     {"sp-mono", "carta1", 1, 1, 44100, 512, 212, 212, "aea"},
     {"lp2", "carta3", 132, 2, 44100, 1024, 384, 384, "wav"},
+    {"at3-105", "carta3", 105, 2, 44100, 1024, 304, 304, "wav"},
     {"lp4", "carta3", 66, 2, 44100, 1024, 192, 192, "wav"},
+    {"at3p-352", "carta5", 352, 2, 44100, 2048, 2048, 2048, "wav"},
+    {"at3p-320", "carta5", 320, 2, 44100, 2048, 1864, 1864, "wav"},
     {"hi-sp", "carta5", 256, 2, 44100, 2048, 1488, 1488, "wav"},
+    {"at3p-192", "carta5", 192, 2, 44100, 2048, 1120, 1120, "wav"},
+    {"at3p-160", "carta5", 160, 2, 44100, 2048, 936, 936, "wav"},
+    {"at3p-128", "carta5", 128, 2, 44100, 2048, 744, 744, "wav"},
+    {"at3p-96", "carta5", 96, 2, 44100, 2048, 560, 560, "wav"},
     {"hi-lp", "carta5", 64, 2, 44100, 2048, 376, 376, "wav"},
+    {"at3p-48", "carta5", 48, 2, 44100, 2048, 280, 280, "wav"},
 };
 
 struct CodecRuntimeOps {
@@ -207,7 +215,19 @@ const AtracModeSpec* findAtracModeSpec(const std::string& modeOrAlias) noexcept 
         }
     }
     if (lower == "sp") {
-        return &kModeSpecs[0];
+        return findAtracModeSpec("sp-stereo");
+    }
+    if (lower == "hisp" || lower == "at3p-256") {
+        return findAtracModeSpec("hi-sp");
+    }
+    if (lower == "hilp" || lower == "at3p-64") {
+        return findAtracModeSpec("hi-lp");
+    }
+    if (lower == "at3-132") {
+        return findAtracModeSpec("lp2");
+    }
+    if (lower == "at3-66") {
+        return findAtracModeSpec("lp4");
     }
     return nullptr;
 }
@@ -710,15 +730,15 @@ bool encodeHiMdTrackPayload(const std::string& mode, const float* left, const fl
         return true;
     }
 
-    if (normalized == "lp2" || normalized == "lp4") {
-        return encodeAtracNetMdWire(normalized, left, right, channels, sampleCount, outPayload,
+    const auto* spec = findAtracModeSpec(normalized);
+    if (spec && std::strcmp(spec->codec, "carta3") == 0) {
+        return encodeAtracNetMdWire(spec->id, left, right, channels, sampleCount, outPayload,
                                     progressCallback, error);
     }
-
-    const auto* spec = findAtracModeSpec(normalized);
     if (!spec || std::strcmp(spec->codec, "carta5") != 0) {
         error = "Unsupported Hi-MD codec mode '" + mode +
-                "' (expected hi-sp, hi-lp, lp2, lp4, or pcm).";
+                "' (expected hi-sp, hi-lp, at3p-352/320/192/160/128/96/48, lp2, at3-105, lp4, or "
+                "pcm).";
         return false;
     }
     if (channels < 1 || channels > 2 || sampleCount < 0 || (sampleCount > 0 && left == nullptr)) {
@@ -850,30 +870,25 @@ bool encodeHiMdContinuousTracks(const std::string& mode, const float* left, cons
 
     int frameSamples = 0;
     int frameBytes = 0;
+    std::string encodeMode = normalized;
     if (normalized == "pcm") {
         frameSamples = 16;
         frameBytes = 64;
-    } else if (normalized == "lp2") {
-        frameSamples = 1024;
-        frameBytes = 384;
-    } else if (normalized == "lp4") {
-        frameSamples = 1024;
-        frameBytes = 192;
-    } else if (normalized == "hi-sp") {
-        frameSamples = 2048;
-        frameBytes = 1488;
-    } else if (normalized == "hi-lp") {
-        frameSamples = 2048;
-        frameBytes = 376;
+    } else if (const auto* spec = findAtracModeSpec(normalized);
+               spec != nullptr && std::strcmp(spec->codec, "carta1") != 0) {
+        frameSamples = spec->samplesPerFrame;
+        frameBytes = spec->bytesPerFrame;
+        encodeMode = spec->id;
     } else {
         error = "Unsupported Hi-MD codec mode '" + mode +
-                "' (expected hi-sp, hi-lp, lp2, lp4, or pcm).";
+                "' (expected hi-sp, hi-lp, at3p-352/320/192/160/128/96/48, lp2, at3-105, lp4, or "
+                "pcm).";
         return false;
     }
 
     const int totalSamples = trackEndSamples.back();
     std::vector<std::uint8_t> fullBytes;
-    if (!encodeHiMdTrackPayload(normalized, left, right, channels, totalSamples, fullBytes,
+    if (!encodeHiMdTrackPayload(encodeMode, left, right, channels, totalSamples, fullBytes,
                                 progressCallback, error)) {
         return false;
     }

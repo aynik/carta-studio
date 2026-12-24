@@ -160,25 +160,36 @@ const lp2Dec = c3.decodeWavePcm(lp2Enc);
 writeF32('lp2_dec_l.f32', lp2Dec[0]);
 writeF32('lp2_dec_r.f32', lp2Dec[1]);
 
+const at3_105Enc = c3.encodeWavePcm([left, right], { bitrateKbps: 105 });
+writeU8('at3-105.bin', at3_105Enc);
+const at3_105Dec = c3.decodeWavePcm(at3_105Enc);
+writeF32('at3-105_dec_l.f32', at3_105Dec[0]);
+writeF32('at3-105_dec_r.f32', at3_105Dec[1]);
+
 const lp4Enc = c3.encodeWavePcm([left, right], { bitrateKbps: 66 });
 writeU8('lp4.bin', lp4Enc);
 const lp4Dec = c3.decodeWavePcm(lp4Enc);
 writeF32('lp4_dec_l.f32', lp4Dec[0]);
 writeF32('lp4_dec_r.f32', lp4Dec[1]);
 
-const hispEnc = c5.encodeWavePcm([left, right], { bitrateKbps: 256, channels: 2, sampleRate: 44100 });
-writeU8('hi-sp.bin', hispEnc);
-const hispDecRaw = c5.decodeWavePcm(hispEnc);
-const hispDec = Array.isArray(hispDecRaw) ? hispDecRaw : hispDecRaw.channels;
-writeF32('hi-sp_dec_l.f32', hispDec[0]);
-writeF32('hi-sp_dec_r.f32', hispDec[1]);
-
-const hilpEnc = c5.encodeWavePcm([left, right], { bitrateKbps: 64, channels: 2, sampleRate: 44100 });
-writeU8('hi-lp.bin', hilpEnc);
-const hilpDecRaw = c5.decodeWavePcm(hilpEnc);
-const hilpDec = Array.isArray(hilpDecRaw) ? hilpDecRaw : hilpDecRaw.channels;
-writeF32('hi-lp_dec_l.f32', hilpDec[0]);
-writeF32('hi-lp_dec_r.f32', hilpDec[1]);
+for (const [id, kbps] of [
+  ['at3p-352', 352],
+  ['at3p-320', 320],
+  ['hi-sp', 256],
+  ['at3p-192', 192],
+  ['at3p-160', 160],
+  ['at3p-128', 128],
+  ['at3p-96', 96],
+  ['hi-lp', 64],
+  ['at3p-48', 48],
+]) {
+  const enc = c5.encodeWavePcm([left, right], { bitrateKbps: kbps, channels: 2, sampleRate: 44100 });
+  writeU8(`${id}.bin`, enc);
+  const decRaw = c5.decodeWavePcm(enc);
+  const dec = Array.isArray(decRaw) ? decRaw : decRaw.channels;
+  writeF32(`${id}_dec_l.f32`, dec[0]);
+  writeF32(`${id}_dec_r.f32`, dec[1]);
+}
 )JS";
     if (!nodeScript.replaceWithText(script)) {
         std::cerr << "FAIL: Could not write Node parity runner.\n";
@@ -210,8 +221,10 @@ writeF32('hi-lp_dec_r.f32', hilpDec[1]);
         int expectedOutChannels;
     };
     const ModeCase cases[] = {
-        {"sp-stereo", 2, 2}, {"sp-mono", 1, 1}, {"lp2", 2, 2},
-        {"lp4", 2, 2},       {"hi-sp", 2, 2},   {"hi-lp", 2, 2},
+        {"sp-stereo", 2, 2}, {"sp-mono", 1, 1},  {"lp2", 2, 2},      {"at3-105", 2, 2},
+        {"lp4", 2, 2},       {"at3p-352", 2, 2}, {"at3p-320", 2, 2}, {"hi-sp", 2, 2},
+        {"at3p-192", 2, 2},  {"at3p-160", 2, 2}, {"at3p-128", 2, 2}, {"at3p-96", 2, 2},
+        {"hi-lp", 2, 2},     {"at3p-48", 2, 2},
     };
 
     for (const auto& mc : cases) {

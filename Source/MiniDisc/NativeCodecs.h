@@ -6,10 +6,12 @@
  * - ATRAC1 (`carta1`): `sp-stereo` (512 samples/frame, 424 bytes = two 212-byte
  *   sound units) and `sp-mono` (512 samples/frame, 212 bytes = one sound unit),
  *   wrapped in `.aea` (2048-byte header + sound units).
- * - ATRAC3 (`carta3`): `lp2` (1024 samples/frame, 384 bytes) and `lp4` (1024
- *   samples/frame, 192 bytes), wrapped in RIFF/WAVE `.wav`.
- * - ATRAC3plus (`carta5`): `hi-sp` (2048 samples/frame, 1488 bytes) and `hi-lp`
- *   (2048 samples/frame, 376 bytes), wrapped in RIFF/WAVE `.wav`.
+ * - ATRAC3 (`carta3`): `lp2` (1024 samples/frame, 384 bytes), `at3-105` (304
+ *   bytes), and `lp4` (1024 samples/frame, 192 bytes), wrapped in RIFF/WAVE `.wav`.
+ * - ATRAC3plus (`carta5`): `at3p-352` (2048 B), `at3p-320` (1864 B), `hi-sp`
+ *   (1488 B), `at3p-192` (1120 B), `at3p-160` (936 B), `at3p-128` (744 B),
+ *   `at3p-96` (560 B), `hi-lp` (376 B), and `at3p-48` (280 B), all 2048
+ *   samples/frame stereo, wrapped in RIFF/WAVE `.wav`.
  *
  * Ownership & Threading:
  * - Each Porffor runtime owns a single global scratch/output buffer protected

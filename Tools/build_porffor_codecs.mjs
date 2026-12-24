@@ -564,18 +564,19 @@ const FRAME_SAMPLES = 1024;
 
 export function bridgeCreate(isEncoder, bitrateKbps, reserved) {
   try {
-    const kbps = bitrateKbps === 66 ? 66 : 132;
+    const kbps = bitrateKbps === 66 ? 66 : (bitrateKbps === 105 ? 105 : 132);
+    const bytesPerFrame = kbps === 66 ? 192 : (kbps === 105 ? 304 : 384);
     const opts = { bitrateKbps: kbps, channels: 2, sampleRate: 44100 };
     if (isEncoder) {
       return allocSlot(encoderHandles, {
         kbps,
-        bytesPerFrame: kbps === 66 ? 192 : 384,
+        bytesPerFrame,
         fn: encode(opts),
       });
     }
     return allocSlot(decoderHandles, {
       kbps,
-      bytesPerFrame: kbps === 66 ? 192 : 384,
+      bytesPerFrame,
       fn: decode(opts),
     });
   } catch (err) {
@@ -626,7 +627,7 @@ export function bridgeFrameDecode(handle, srcPtr, srcLen, leftPtr, rightPtr) {
 export function bridgeContainerEncode(bitrateKbps, channelsArg, leftPtr, rightPtr, sampleCount, reserved) {
   try {
     clearScratch();
-    const kbps = bitrateKbps === 66 ? 66 : 132;
+    const kbps = bitrateKbps === 66 ? 66 : (bitrateKbps === 105 ? 105 : 132);
     const left = copyInFloats(leftPtr, sampleCount);
     const right = channelsArg === 2 ? copyInFloats(rightPtr, sampleCount) : left;
     const wav = encodeWavePcm([left, right], { bitrateKbps: kbps });
@@ -688,16 +689,16 @@ const FRAME_SAMPLES = 2048;
 
 export function bridgeCreate(isEncoder, bitrateKbps, reserved) {
   try {
-    const kbps = bitrateKbps === 64 ? 64 : 256;
-    const profile = resolveProfile({ bitrateKbps: kbps, channels: 2, sampleRate: 44100 });
+    const profile = resolveProfile({ bitrateKbps, channels: 2, sampleRate: 44100 });
+    if (!profile) return setLastError('Unsupported carta5 bitrate: ' + bitrateKbps);
     if (isEncoder) {
       return allocSlot(encoderHandles, {
-        kbps,
+        kbps: bitrateKbps,
         fn: encode(profile),
       });
     }
     return allocSlot(decoderHandles, {
-      kbps,
+      kbps: bitrateKbps,
       fn: decode(profile),
     });
   } catch (err) {
@@ -750,10 +751,11 @@ export function bridgeFrameDecode(handle, srcPtr, srcLen, leftPtr, rightPtr) {
 export function bridgeContainerEncode(bitrateKbps, channelsArg, leftPtr, rightPtr, sampleCount, reserved) {
   try {
     clearScratch();
-    const kbps = bitrateKbps === 64 ? 64 : 256;
+    const profile = resolveProfile({ bitrateKbps, channels: 2, sampleRate: 44100 });
+    if (!profile) return setLastError('Unsupported carta5 bitrate: ' + bitrateKbps);
     const left = copyInFloats(leftPtr, sampleCount);
     const right = channelsArg === 2 ? copyInFloats(rightPtr, sampleCount) : left;
-    const wav = encodeWavePcm([left, right], { bitrateKbps: kbps, channels: 2, sampleRate: 44100 });
+    const wav = encodeWavePcm([left, right], { bitrateKbps, channels: 2, sampleRate: 44100 });
     reserveScratch(wav.byteLength);
     setScratchChannels(2);
     writeScratchSlice(wav, 0, wav.byteLength);

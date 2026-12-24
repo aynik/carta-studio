@@ -1018,6 +1018,14 @@ int uploadModeCodeForCodec(MdCodecMode codec) noexcept {
     case MdCodecMode::hiSp:
     case MdCodecMode::hiLp:
     case MdCodecMode::pcm:
+    case MdCodecMode::at3p352:
+    case MdCodecMode::at3p320:
+    case MdCodecMode::at3p192:
+    case MdCodecMode::at3p160:
+    case MdCodecMode::at3p128:
+    case MdCodecMode::at3p96:
+    case MdCodecMode::at3p48:
+    case MdCodecMode::at3_105:
         return -1;
     }
     return -1;
@@ -1095,6 +1103,30 @@ void populateDeviceStatusFromMdDisc(const MdDisc& disc, NetMdDeviceStatus& statu
             break;
         case MdCodecMode::pcm:
             row.codec = "PCM";
+            break;
+        case MdCodecMode::at3p352:
+            row.codec = "A3+ 352";
+            break;
+        case MdCodecMode::at3p320:
+            row.codec = "A3+ 320";
+            break;
+        case MdCodecMode::at3p192:
+            row.codec = "A3+ 192";
+            break;
+        case MdCodecMode::at3p160:
+            row.codec = "A3+ 160";
+            break;
+        case MdCodecMode::at3p128:
+            row.codec = "A3+ 128";
+            break;
+        case MdCodecMode::at3p96:
+            row.codec = "A3+ 96";
+            break;
+        case MdCodecMode::at3p48:
+            row.codec = "A3+ 48";
+            break;
+        case MdCodecMode::at3_105:
+            row.codec = "AT3 105";
             break;
         }
         row.durationSeconds = static_cast<int>(std::llround(

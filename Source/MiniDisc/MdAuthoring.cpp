@@ -274,7 +274,26 @@ bool isHiMdMedium(MdMedium medium) noexcept {
 }
 
 bool isHiMdOnlyCodec(MdCodecMode mode) noexcept {
-    return mode == MdCodecMode::hiSp || mode == MdCodecMode::hiLp || mode == MdCodecMode::pcm;
+    switch (mode) {
+    case MdCodecMode::hiSp:
+    case MdCodecMode::hiLp:
+    case MdCodecMode::pcm:
+    case MdCodecMode::at3p352:
+    case MdCodecMode::at3p320:
+    case MdCodecMode::at3p192:
+    case MdCodecMode::at3p160:
+    case MdCodecMode::at3p128:
+    case MdCodecMode::at3p96:
+    case MdCodecMode::at3p48:
+    case MdCodecMode::at3_105:
+        return true;
+    case MdCodecMode::spStereo:
+    case MdCodecMode::spMono:
+    case MdCodecMode::lp2:
+    case MdCodecMode::lp4:
+        return false;
+    }
+    return false;
 }
 
 bool isStandardMdOnlyCodec(MdCodecMode mode) noexcept {
@@ -317,17 +336,49 @@ std::int64_t estimateHiMdTrackBytes(MdCodecMode mode, std::int64_t samples) noex
     std::int64_t bytesPerFrame = 0;
     std::int64_t maxBytesInBlock = kHiMdAudioBytesAtrac;
     switch (mode) {
+    case MdCodecMode::at3p352:
+        frames = ((samples + 2047) / 2048) + 2;
+        bytesPerFrame = 2048LL;
+        break;
+    case MdCodecMode::at3p320:
+        frames = ((samples + 2047) / 2048) + 2;
+        bytesPerFrame = 1864LL;
+        break;
     case MdCodecMode::hiSp:
         frames = ((samples + 2047) / 2048) + 2;
         bytesPerFrame = 1488LL;
+        break;
+    case MdCodecMode::at3p192:
+        frames = ((samples + 2047) / 2048) + 2;
+        bytesPerFrame = 1120LL;
+        break;
+    case MdCodecMode::at3p160:
+        frames = ((samples + 2047) / 2048) + 2;
+        bytesPerFrame = 936LL;
+        break;
+    case MdCodecMode::at3p128:
+        frames = ((samples + 2047) / 2048) + 2;
+        bytesPerFrame = 744LL;
+        break;
+    case MdCodecMode::at3p96:
+        frames = ((samples + 2047) / 2048) + 2;
+        bytesPerFrame = 560LL;
         break;
     case MdCodecMode::hiLp:
         frames = ((samples + 2047) / 2048) + 2;
         bytesPerFrame = 376LL;
         break;
+    case MdCodecMode::at3p48:
+        frames = ((samples + 2047) / 2048) + 2;
+        bytesPerFrame = 280LL;
+        break;
     case MdCodecMode::lp2:
         frames = ((samples + 1023) / 1024) + 3;
         bytesPerFrame = 384LL;
+        break;
+    case MdCodecMode::at3_105:
+        frames = ((samples + 1023) / 1024) + 3;
+        bytesPerFrame = 304LL;
         break;
     case MdCodecMode::lp4:
         frames = ((samples + 1023) / 1024) + 3;
@@ -389,6 +440,22 @@ std::string mdCodecModeToString(MdCodecMode mode) {
         return "hi-lp";
     case MdCodecMode::pcm:
         return "pcm";
+    case MdCodecMode::at3p352:
+        return "at3p-352";
+    case MdCodecMode::at3p320:
+        return "at3p-320";
+    case MdCodecMode::at3p192:
+        return "at3p-192";
+    case MdCodecMode::at3p160:
+        return "at3p-160";
+    case MdCodecMode::at3p128:
+        return "at3p-128";
+    case MdCodecMode::at3p96:
+        return "at3p-96";
+    case MdCodecMode::at3p48:
+        return "at3p-48";
+    case MdCodecMode::at3_105:
+        return "at3-105";
     }
     return "sp-stereo";
 }
@@ -403,20 +470,52 @@ bool parseMdCodecMode(const std::string& text, MdCodecMode& out) noexcept {
         out = MdCodecMode::spMono;
         return true;
     }
-    if (lower == "lp2") {
+    if (lower == "lp2" || lower == "at3-132") {
         out = MdCodecMode::lp2;
         return true;
     }
-    if (lower == "lp4") {
+    if (lower == "at3-105") {
+        out = MdCodecMode::at3_105;
+        return true;
+    }
+    if (lower == "lp4" || lower == "at3-66") {
         out = MdCodecMode::lp4;
+        return true;
+    }
+    if (lower == "at3p-352") {
+        out = MdCodecMode::at3p352;
+        return true;
+    }
+    if (lower == "at3p-320") {
+        out = MdCodecMode::at3p320;
         return true;
     }
     if (lower == "hi-sp" || lower == "hisp" || lower == "at3p-256") {
         out = MdCodecMode::hiSp;
         return true;
     }
+    if (lower == "at3p-192") {
+        out = MdCodecMode::at3p192;
+        return true;
+    }
+    if (lower == "at3p-160") {
+        out = MdCodecMode::at3p160;
+        return true;
+    }
+    if (lower == "at3p-128") {
+        out = MdCodecMode::at3p128;
+        return true;
+    }
+    if (lower == "at3p-96") {
+        out = MdCodecMode::at3p96;
+        return true;
+    }
     if (lower == "hi-lp" || lower == "hilp" || lower == "at3p-64") {
         out = MdCodecMode::hiLp;
+        return true;
+    }
+    if (lower == "at3p-48") {
+        out = MdCodecMode::at3p48;
         return true;
     }
     if (lower == "pcm" || lower == "lpcm") {
@@ -432,10 +531,18 @@ std::int64_t mdFrameQuantumSamples(MdCodecMode mode) noexcept {
     case MdCodecMode::spMono:
         return 512;
     case MdCodecMode::lp2:
+    case MdCodecMode::at3_105:
     case MdCodecMode::lp4:
         return 1024;
     case MdCodecMode::hiSp:
     case MdCodecMode::hiLp:
+    case MdCodecMode::at3p352:
+    case MdCodecMode::at3p320:
+    case MdCodecMode::at3p192:
+    case MdCodecMode::at3p160:
+    case MdCodecMode::at3p128:
+    case MdCodecMode::at3p96:
+    case MdCodecMode::at3p48:
         return 2048;
     case MdCodecMode::pcm:
         return 1;
@@ -453,6 +560,14 @@ int mdUnitsPerQuantum(MdCodecMode mode) noexcept {
     case MdCodecMode::hiSp:
     case MdCodecMode::hiLp:
     case MdCodecMode::pcm:
+    case MdCodecMode::at3p352:
+    case MdCodecMode::at3p320:
+    case MdCodecMode::at3p192:
+    case MdCodecMode::at3p160:
+    case MdCodecMode::at3p128:
+    case MdCodecMode::at3p96:
+    case MdCodecMode::at3p48:
+    case MdCodecMode::at3_105:
         return 1;
     }
     return 2;
@@ -466,9 +581,17 @@ std::int64_t mdSamplesPerUnit(MdCodecMode mode) noexcept {
     case MdCodecMode::lp2:
         return 512;
     case MdCodecMode::lp4:
+    case MdCodecMode::at3_105:
         return 1024;
     case MdCodecMode::hiSp:
     case MdCodecMode::hiLp:
+    case MdCodecMode::at3p352:
+    case MdCodecMode::at3p320:
+    case MdCodecMode::at3p192:
+    case MdCodecMode::at3p160:
+    case MdCodecMode::at3p128:
+    case MdCodecMode::at3p96:
+    case MdCodecMode::at3p48:
         return 2048;
     case MdCodecMode::pcm:
         return 1;

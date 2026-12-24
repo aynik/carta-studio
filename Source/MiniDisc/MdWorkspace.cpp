@@ -949,11 +949,10 @@ void MdWorkspace::syncCodecDropdownsForMedium(bool isHiMd) {
 
     codecBox.clear(juce::dontSendNotification);
     if (isHiMd) {
-        codecBox.addItem("Hi-SP", 5);
-        codecBox.addItem("Hi-LP", 6);
-        codecBox.addItem("LP2", 3);
-        codecBox.addItem("LP4", 4);
-        codecBox.addItem("Linear PCM", 7);
+        for (const auto mode : carta::md_ui::hiMdCodecMenuOrder()) {
+            codecBox.addItem(carta::md_ui::codecDropdownLabel(mode),
+                             carta::md_ui::codecToMenuId(mode));
+        }
     } else {
         codecBox.addItem("SP Stereo", 1);
         codecBox.addItem("SP Mono", 2);
@@ -964,11 +963,10 @@ void MdWorkspace::syncCodecDropdownsForMedium(bool isHiMd) {
     trackCodecBox.clear(juce::dontSendNotification);
     trackCodecBox.addItem("Default (Inherited)", 1);
     if (isHiMd) {
-        trackCodecBox.addItem("Hi-SP", 6);
-        trackCodecBox.addItem("Hi-LP", 7);
-        trackCodecBox.addItem("LP2", 4);
-        trackCodecBox.addItem("LP4", 5);
-        trackCodecBox.addItem("Linear PCM", 8);
+        for (const auto mode : carta::md_ui::hiMdCodecMenuOrder()) {
+            trackCodecBox.addItem(carta::md_ui::codecDropdownLabel(mode),
+                                  carta::md_ui::codecToMenuId(mode) + 1);
+        }
     } else {
         trackCodecBox.addItem("SP Stereo", 2);
         trackCodecBox.addItem("SP Mono", 3);
@@ -1948,10 +1946,10 @@ void MdWorkspace::paint(juce::Graphics& g) {
             const int w = trackHeaderBounds.getWidth();
             g.drawText("#", x + 8, y, 24, h, juce::Justification::centredLeft, false);
             g.drawText("Group", x + 36, y, 76, h, juce::Justification::centredLeft, false);
-            const int rightCols = 166;
+            const int rightCols = 174;
             g.drawText("Track Title & Attributes", x + 118, y, std::max(40, w - 118 - rightCols), h,
                        juce::Justification::centredLeft, true);
-            g.drawText("Codec", x + w - 160, y, 52, h, juce::Justification::centred, false);
+            g.drawText("Codec", x + w - 168, y, 60, h, juce::Justification::centred, false);
             g.drawText("Uses", x + w - 104, y, 36, h, juce::Justification::centred, false);
             g.drawText("Dur", x + w - 66, y, 56, h, juce::Justification::centredRight, false);
         }
@@ -2049,7 +2047,7 @@ void MdWorkspace::resized() {
     const int titleW = juce::jlimit(90, 190, controlsAvail * 24 / 100);
     const int formsW = 92;
     const int medW = 96;
-    const int codecW = 112;
+    const int codecW = 128;
     const int autoW = 122;
     closeButton.setBounds(w - 10 - closeW, r1y, closeW, r1h);
     budgetPillBounds = {w - 10 - closeW - 8 - pillW, r1y + 1, pillW, r1h - 2};
@@ -3800,7 +3798,7 @@ void MdWorkspace::paintTrackRow(int row, juce::Graphics& g, int width, int heigh
     const int attrWidth =
         attrText.isNotEmpty() ? std::min(120, static_cast<int>(attrText.length()) * 7 + 12) : 0;
 
-    const int rightReserve = 166;
+    const int rightReserve = 174;
     const int titleX = 114;
     const int titleAvail = std::max(30, width - titleX - rightReserve - attrWidth);
     if (!(inlineEditingRow == row && inlineTrackTitleEditor.isVisible())) {
@@ -3839,7 +3837,7 @@ void MdWorkspace::paintTrackRow(int row, juce::Graphics& g, int width, int heigh
 
     // Codec badge
     const auto codecCol = carta::md_ui::codecColour(tr.effectiveCodec, dark);
-    const auto codecRect = juce::Rectangle<int>(width - 158, 4, 48, height - 8);
+    const auto codecRect = juce::Rectangle<int>(width - 166, 4, 56, height - 8);
     g.setColour(codecCol.withAlpha(dark ? 0.28f : 0.14f));
     g.fillRoundedRectangle(codecRect.toFloat(), 3.0f);
     g.setColour(dark ? codecCol.brighter(0.35f) : codecCol);
@@ -4583,7 +4581,7 @@ void MdWorkspace::paintPlanRow(int row, juce::Graphics& g, int width, int height
                juce::Justification::centredLeft, false);
 
     const auto codecCol = carta::md_ui::codecColour(pr.codec, dark);
-    const auto codecRect = juce::Rectangle<int>(34, 4, 46, height - 8);
+    const auto codecRect = juce::Rectangle<int>(34, 4, 54, height - 8);
     g.setColour(codecCol.withAlpha(dark ? 0.28f : 0.14f));
     g.fillRoundedRectangle(codecRect.toFloat(), 3.0f);
     g.setColour(dark ? codecCol.brighter(0.35f) : codecCol);
@@ -4593,7 +4591,7 @@ void MdWorkspace::paintPlanRow(int row, juce::Graphics& g, int width, int height
 
     const int physW = std::min(240, std::max(130, (width * 40) / 100));
     const int durW = 54;
-    const int titleX = 86;
+    const int titleX = 94;
     const int titleW = std::max(40, width - titleX - physW - durW - 12);
 
     juce::String titleText = pr.title;
@@ -4713,7 +4711,7 @@ void MdWorkspace::paintAudioBankRow(int row, juce::Graphics& g, int width, int h
 
     // Codec badge
     const auto codecCol = carta::md_ui::codecColour(br.codec, dark);
-    const auto codecRect = juce::Rectangle<int>(68, 4, 46, height - 8);
+    const auto codecRect = juce::Rectangle<int>(68, 4, 54, height - 8);
     g.setColour(codecCol.withAlpha(dark ? 0.28f : 0.14f));
     g.fillRoundedRectangle(codecRect.toFloat(), 3.0f);
     g.setColour(dark ? codecCol.brighter(0.35f) : codecCol);
@@ -4723,7 +4721,7 @@ void MdWorkspace::paintAudioBankRow(int row, juce::Graphics& g, int width, int h
 
     const int refsW = std::min(155, std::max(88, (width * 30) / 100));
     const int cluW = 86;
-    const int labelX = 118;
+    const int labelX = 126;
     const int labelW = std::max(36, width - labelX - refsW - cluW - 18);
 
     g.setColour(textPrimary);
@@ -4849,27 +4847,24 @@ void MdWorkspace::paintDeviceTrackRow(int row, juce::Graphics& g, int width, int
                    juce::Justification::centredLeft, false);
 
         const int durW = 42;
-        const int codecW = 44;
+        const int codecW = 54;
         const int rightX = width - 6;
         g.setColour(textPrimary);
         g.setFont(juce::FontOptions(10.5f));
         g.drawText(formatSecMmSs(static_cast<int>(std::llround(tr.durationSeconds))), rightX - durW,
                    0, durW, height, juce::Justification::centredRight, false);
 
-        const juce::String codecLabel =
-            tr.encoding.empty() ? juce::String("Hi-SP")
-                                : juce::String::fromUTF8(tr.encoding.c_str());
-        carta::MdCodecMode codecMode = carta::MdCodecMode::hiSp;
-        if (codecLabel.equalsIgnoreCase("PCM") || codecLabel.equalsIgnoreCase("LPCM")) {
-            codecMode = carta::MdCodecMode::pcm;
-        } else if (codecLabel.equalsIgnoreCase("Hi-LP") || codecLabel.equalsIgnoreCase("HILP")) {
-            codecMode = carta::MdCodecMode::hiLp;
-        } else if (codecLabel.equalsIgnoreCase("LP2")) {
-            codecMode = carta::MdCodecMode::lp2;
-        } else if (codecLabel.equalsIgnoreCase("LP4")) {
-            codecMode = carta::MdCodecMode::lp4;
+        const bool isMp3 = juce::String::fromUTF8(tr.encoding.c_str()).equalsIgnoreCase("MP3");
+        juce::String codecLabel;
+        juce::Colour codecCol;
+        if (isMp3) {
+            codecLabel = "MP3";
+            codecCol = textMuted;
+        } else {
+            const auto codecMode = carta::codecFromHiMdTrack(tr.encoding, tr.bitrate);
+            codecLabel = carta::md_ui::codecShortLabel(codecMode);
+            codecCol = carta::md_ui::codecColour(codecMode, dark);
         }
-        const auto codecCol = carta::md_ui::codecColour(codecMode, dark);
         const auto codecRect =
             juce::Rectangle<int>(rightX - durW - 4 - codecW, 3, codecW, height - 6);
         g.setColour(codecCol.withAlpha(dark ? 0.28f : 0.14f));

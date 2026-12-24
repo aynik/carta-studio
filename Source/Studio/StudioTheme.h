@@ -206,6 +206,22 @@ inline juce::Colour codecColour(MdCodecMode mode, bool dark) noexcept {
         return dark ? juce::Colour(0xff9768db) : juce::Colour(0xff6d28d9);
     case MdCodecMode::pcm:
         return dark ? juce::Colour(0xff43a865) : juce::Colour(0xff15803d);
+    case MdCodecMode::at3p352:
+        return dark ? juce::Colour(0xff2aa8b8) : juce::Colour(0xff0e7490);
+    case MdCodecMode::at3p320:
+        return dark ? juce::Colour(0xff3299c2) : juce::Colour(0xff0369a1);
+    case MdCodecMode::at3p192:
+        return dark ? juce::Colour(0xff4d7fd6) : juce::Colour(0xff2563eb);
+    case MdCodecMode::at3p160:
+        return dark ? juce::Colour(0xff6475da) : juce::Colour(0xff4338ca);
+    case MdCodecMode::at3p128:
+        return dark ? juce::Colour(0xff7c6edb) : juce::Colour(0xff5b21b6);
+    case MdCodecMode::at3p96:
+        return dark ? juce::Colour(0xff8c6bdc) : juce::Colour(0xff6b21a8);
+    case MdCodecMode::at3p48:
+        return dark ? juce::Colour(0xffaa63c9) : juce::Colour(0xff86198f);
+    case MdCodecMode::at3_105:
+        return dark ? juce::Colour(0xffd4724a) : juce::Colour(0xffc2410c);
     }
     return dark ? juce::Colour(0xff2d9b8f) : juce::Colour(0xff0f766e);
 }

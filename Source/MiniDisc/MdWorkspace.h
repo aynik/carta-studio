@@ -28,6 +28,7 @@
 #include "Studio/StudioTheme.h"
 #include "MiniDisc/NetMdBridge.h"
 #include "MiniDisc/HiMdBridge.h"
+#include <array>
 #include "Core/Session.h"
 #include "MiniDisc/Utoc.h"
 
@@ -71,7 +72,7 @@ inline juce::String formatAddr(const MdPhysAddr& addr) {
                                    static_cast<unsigned>(addr.group));
 }
 
-/** Returns compact badge text ("SP-ST", "SP-MO", "LP2", "LP4", "Hi-SP", "Hi-LP", "PCM") for `mode`. */
+/** Returns compact badge text for `mode` (e.g. "SP-ST", "LP2", "Hi-SP", "A3+ 352", "AT3 105"). */
 inline juce::String codecShortLabel(MdCodecMode mode) {
     switch (mode) {
     case MdCodecMode::spStereo:
@@ -88,11 +89,64 @@ inline juce::String codecShortLabel(MdCodecMode mode) {
         return "Hi-LP";
     case MdCodecMode::pcm:
         return "PCM";
+    case MdCodecMode::at3p352:
+        return "A3+ 352";
+    case MdCodecMode::at3p320:
+        return "A3+ 320";
+    case MdCodecMode::at3p192:
+        return "A3+ 192";
+    case MdCodecMode::at3p160:
+        return "A3+ 160";
+    case MdCodecMode::at3p128:
+        return "A3+ 128";
+    case MdCodecMode::at3p96:
+        return "A3+ 96";
+    case MdCodecMode::at3p48:
+        return "A3+ 48";
+    case MdCodecMode::at3_105:
+        return "AT3 105";
     }
     return "SP-ST";
 }
 
-/** Returns display name ("SP Stereo", "SP Mono", "LP2", "LP4", "Hi-SP", "Hi-LP", "Linear PCM") for `mode`. */
+/** Returns concise dropdown/menu label for `mode`. */
+inline juce::String codecDropdownLabel(MdCodecMode mode) {
+    switch (mode) {
+    case MdCodecMode::spStereo:
+        return "SP Stereo";
+    case MdCodecMode::spMono:
+        return "SP Mono";
+    case MdCodecMode::lp2:
+        return "LP2 (132k)";
+    case MdCodecMode::lp4:
+        return "LP4 (66k)";
+    case MdCodecMode::hiSp:
+        return "Hi-SP (256k)";
+    case MdCodecMode::hiLp:
+        return "Hi-LP (64k)";
+    case MdCodecMode::pcm:
+        return "Linear PCM";
+    case MdCodecMode::at3p352:
+        return "A3+ 352 kbps";
+    case MdCodecMode::at3p320:
+        return "A3+ 320 kbps";
+    case MdCodecMode::at3p192:
+        return "A3+ 192 kbps";
+    case MdCodecMode::at3p160:
+        return "A3+ 160 kbps";
+    case MdCodecMode::at3p128:
+        return "A3+ 128 kbps";
+    case MdCodecMode::at3p96:
+        return "A3+ 96 kbps";
+    case MdCodecMode::at3p48:
+        return "A3+ 48 kbps";
+    case MdCodecMode::at3_105:
+        return "AT3 105 kbps";
+    }
+    return "SP Stereo";
+}
+
+/** Returns display name for `mode` (used in tooltips and detailed summaries). */
 inline juce::String codecLongLabel(MdCodecMode mode) {
     switch (mode) {
     case MdCodecMode::spStereo:
@@ -109,8 +163,35 @@ inline juce::String codecLongLabel(MdCodecMode mode) {
         return "Hi-LP";
     case MdCodecMode::pcm:
         return "Linear PCM";
+    case MdCodecMode::at3p352:
+        return "ATRAC3plus 352 kbps";
+    case MdCodecMode::at3p320:
+        return "ATRAC3plus 320 kbps";
+    case MdCodecMode::at3p192:
+        return "ATRAC3plus 192 kbps";
+    case MdCodecMode::at3p160:
+        return "ATRAC3plus 160 kbps";
+    case MdCodecMode::at3p128:
+        return "ATRAC3plus 128 kbps";
+    case MdCodecMode::at3p96:
+        return "ATRAC3plus 96 kbps";
+    case MdCodecMode::at3p48:
+        return "ATRAC3plus 48 kbps";
+    case MdCodecMode::at3_105:
+        return "ATRAC3 105 kbps";
     }
     return "SP Stereo";
+}
+
+/** Returns the 13 Hi-MD codec modes ordered from highest to lowest bitrate/quality. */
+inline const std::array<MdCodecMode, 13>& hiMdCodecMenuOrder() noexcept {
+    static constexpr std::array<MdCodecMode, 13> kOrder = {
+        MdCodecMode::pcm,     MdCodecMode::at3p352, MdCodecMode::at3p320, MdCodecMode::hiSp,
+        MdCodecMode::at3p192, MdCodecMode::at3p160, MdCodecMode::at3p128, MdCodecMode::at3p96,
+        MdCodecMode::hiLp,    MdCodecMode::at3p48,  MdCodecMode::lp2,     MdCodecMode::at3_105,
+        MdCodecMode::lp4,
+    };
+    return kOrder;
 }
 
 /** Returns theme-aware accent colour for `mode`. */
@@ -140,6 +221,22 @@ inline int codecToMenuId(MdCodecMode mode) noexcept {
         return 6;
     case MdCodecMode::pcm:
         return 7;
+    case MdCodecMode::at3p352:
+        return 8;
+    case MdCodecMode::at3p320:
+        return 9;
+    case MdCodecMode::at3p192:
+        return 10;
+    case MdCodecMode::at3p160:
+        return 11;
+    case MdCodecMode::at3p128:
+        return 12;
+    case MdCodecMode::at3p96:
+        return 13;
+    case MdCodecMode::at3p48:
+        return 14;
+    case MdCodecMode::at3_105:
+        return 15;
     }
     return 1;
 }
@@ -159,6 +256,22 @@ inline MdCodecMode menuIdToCodec(int id) noexcept {
         return MdCodecMode::hiLp;
     case 7:
         return MdCodecMode::pcm;
+    case 8:
+        return MdCodecMode::at3p352;
+    case 9:
+        return MdCodecMode::at3p320;
+    case 10:
+        return MdCodecMode::at3p192;
+    case 11:
+        return MdCodecMode::at3p160;
+    case 12:
+        return MdCodecMode::at3p128;
+    case 13:
+        return MdCodecMode::at3p96;
+    case 14:
+        return MdCodecMode::at3p48;
+    case 15:
+        return MdCodecMode::at3_105;
     case 1:
     default:
         return MdCodecMode::spStereo;

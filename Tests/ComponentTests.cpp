@@ -971,17 +971,43 @@ struct StudioComponentTests {
             check(md.session.mdDisc.medium == carta::MdMedium::himd300 &&
                       md.session.mdDisc.defaultCodec == carta::MdCodecMode::hiSp &&
                       dock.utocValid && dock.mediumBox.getSelectedId() == 4 &&
-                      dock.codecBox.getNumItems() == 5 && dock.codecBox.getSelectedId() == 5 &&
-                      dock.codecBox.getItemId(0) == 5 && dock.codecBox.getItemId(1) == 6 &&
-                      dock.codecBox.getItemId(2) == 3 && dock.codecBox.getItemId(3) == 4 &&
-                      dock.codecBox.getItemId(4) == 7,
-                  "Hi-MD 300M sets default codec to Hi-SP, clears UTOC error, and populates 5 Hi-MD "
-                  "codec choices");
+                      dock.codecBox.getNumItems() == 13 && dock.codecBox.getSelectedId() == 5,
+                  "Hi-MD 300M sets default codec to Hi-SP, clears UTOC error, and populates 13 "
+                  "Hi-MD codec choices");
+            {
+                const auto& order = carta::md_ui::hiMdCodecMenuOrder();
+                bool idsMatch = (dock.codecBox.getNumItems() == static_cast<int>(order.size()));
+                for (std::size_t i = 0; i < order.size() && idsMatch; ++i) {
+                    idsMatch = (dock.codecBox.getItemId(static_cast<int>(i)) ==
+                                carta::md_ui::codecToMenuId(order[i]));
+                }
+                check(idsMatch, "Hi-MD codecBox contains all 13 modes in quality order");
+            }
             if (!md.session.mdDisc.tracks.empty()) {
                 dock.selectTrackById(
                     juce::String::fromUTF8(md.session.mdDisc.tracks[0].id.c_str()), false);
-                check(dock.trackCodecBox.getNumItems() == 6,
-                      "Track codec ComboBox exposes Default plus 5 Hi-MD codecs");
+                check(dock.trackCodecBox.getNumItems() == 14,
+                      "Track codec ComboBox exposes Default plus 13 Hi-MD codecs");
+                const auto bytesHiSp = dock.hiMdUsedBytes;
+                check(static_cast<bool>(md.ipcCommand(
+                          {"disc", "track", "flags", "0", "at3p-352", "keep", "keep", "keep",
+                           "keep"})["ok"]),
+                      "IPC disc track flags accepts at3p-352");
+                md.refreshDiscWorkspace(true);
+                const auto bytes352 = dock.hiMdUsedBytes;
+                check(static_cast<bool>(md.ipcCommand(
+                          {"disc", "track", "flags", "0", "at3p-192", "keep", "keep", "keep",
+                           "keep"})["ok"]),
+                      "IPC disc track flags accepts at3p-192");
+                md.refreshDiscWorkspace(true);
+                const auto bytes192 = dock.hiMdUsedBytes;
+                check(bytes352 > bytesHiSp && bytes192 < bytesHiSp,
+                      "Estimated Hi-MD byte budget tracks at3p-352 > Hi-SP > at3p-192");
+                check(static_cast<bool>(md.ipcCommand(
+                          {"disc", "track", "flags", "0", "clear", "keep", "keep", "keep",
+                           "keep"})["ok"]),
+                      "Restore track 0 codec override to default");
+                md.refreshDiscWorkspace(true);
                 check(static_cast<bool>(md.ipcCommand(
                           {"disc", "track", "metadata", "0", "Studio Artist", "Studio Album"})["ok"]) &&
                           md.session.mdDisc.tracks[0].artist == "Studio Artist" &&

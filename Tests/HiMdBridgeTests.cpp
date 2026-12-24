@@ -1501,6 +1501,72 @@ int main() {
                         "15 pass-2 sliced tracks raw byte sum must equal original track");
             }
         }
+
+        // 16. Extended Hi-MD bitrate roundtrip (all 8 newly exposed ATRAC3plus & ATRAC3 modes).
+        {
+            REQUIRE(carta::resetHiMdTestMockSession(err), err);
+            const std::vector<carta::MdCodecMode> extCodecs = {
+                carta::MdCodecMode::at3p352, carta::MdCodecMode::at3p320,
+                carta::MdCodecMode::at3p192, carta::MdCodecMode::at3p160,
+                carta::MdCodecMode::at3p128, carta::MdCodecMode::at3p96,
+                carta::MdCodecMode::at3p48,  carta::MdCodecMode::at3_105,
+            };
+            std::vector<int> extLens(extCodecs.size(), 65536);
+            const carta::Session extSess = makeFiveTrackHiMdSession(extLens);
+            carta::MdDisc extDisc;
+            extDisc.medium = carta::MdMedium::himd300;
+            extDisc.defaultCodec = carta::MdCodecMode::hiSp;
+            extDisc.halfWidthTitle = "Ext Bitrates";
+            std::int64_t pos = 0;
+            for (std::size_t i = 0; i < extCodecs.size(); ++i) {
+                carta::MdTrack tr;
+                tr.id = carta::makeMdTrackId();
+                tr.halfWidthTitle = carta::mdCodecModeToString(extCodecs[i]);
+                tr.codecOverride = extCodecs[i];
+                tr.parts = {{pos, pos + extLens[i]}};
+                pos += extLens[i];
+                extDisc.tracks.push_back(std::move(tr));
+            }
+            carta::HiMdRecordResult extRec{};
+            REQUIRE(carta::recordHiMdDisc(extSess, extDisc, "mock:mz-rh1", true, extRec, err),
+                    "16 recordHiMdDisc extended bitrates failed: " + err);
+            carta::HiMdDeviceStatus extStatus{};
+            REQUIRE(carta::probeHiMdDevice("mock:mz-rh1", extStatus, err),
+                    "16 probeHiMdDevice failed: " + err);
+            REQUIRE(extStatus.tracks.size() == extCodecs.size(),
+                    "16 expected all 8 extended-bitrate tracks on mock disc");
+            for (std::size_t i = 0; i < extCodecs.size(); ++i) {
+                const auto& dt = extStatus.tracks[i];
+                const auto parsed = carta::codecFromHiMdTrack(dt.encoding, dt.bitrate);
+                REQUIRE(parsed == extCodecs[i],
+                        "16 bitrate probe mismatch for track " + std::to_string(i) + ": enc=" +
+                            dt.encoding + " br=" + std::to_string(dt.bitrate) + " expected=" +
+                            carta::mdCodecModeToString(extCodecs[i]));
+                const juce::File tmpRaw =
+                    juce::File::getSpecialLocation(juce::File::tempDirectory)
+                        .getChildFile("carta_himd_16_" + juce::String(static_cast<int>(i)) + "_" +
+                                      juce::String(juce::Time::getHighResolutionTicks()) + ".raw");
+                REQUIRE(carta::dumpHiMdTrack("mock:mz-rh1", static_cast<int>(i),
+                                             tmpRaw.getFullPathName().toStdString(),
+                                             /*rawAudio=*/true, err),
+                        "16 dumpHiMdTrack failed for " + carta::mdCodecModeToString(extCodecs[i]) +
+                            ": " + err);
+                juce::MemoryBlock rawData;
+                REQUIRE(tmpRaw.loadFileAsData(rawData) && rawData.getSize() > 0,
+                        "16 raw dump empty for " + carta::mdCodecModeToString(extCodecs[i]));
+                tmpRaw.deleteFile();
+                std::vector<float> decL, decR;
+                int decCh = 0;
+                REQUIRE(carta::decodeRawAtracPayload(
+                            carta::mdCodecModeToString(extCodecs[i]),
+                            static_cast<const std::uint8_t*>(rawData.getData()), rawData.getSize(),
+                            decL, decR, decCh, err),
+                        "16 decodeRawAtracPayload failed for " +
+                            carta::mdCodecModeToString(extCodecs[i]) + ": " + err);
+                REQUIRE(decCh == 2 && decL.size() >= 65536u,
+                        "16 decoded PCM too short for " + carta::mdCodecModeToString(extCodecs[i]));
+            }
+        }
     }
 
     std::cout << "[HiMdBridgeTests] All Hi-MD bridge, gapless, batch PlayOrder, writeIndex, guard, and lifecycle tests passed.\n";

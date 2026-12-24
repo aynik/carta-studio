@@ -51,7 +51,23 @@ inline constexpr std::uint16_t kMdFirstAudioCluster = 1;
 enum class MdMedium { md60, md74, md80, himd300, himd1gb };
 
 /** MiniDisc and Hi-MD recording codec modes supported by Carta Studio. */
-enum class MdCodecMode { spStereo, spMono, lp2, lp4, hiSp, hiLp, pcm };
+enum class MdCodecMode {
+    spStereo,
+    spMono,
+    lp2,
+    lp4,
+    hiSp,
+    hiLp,
+    pcm,
+    at3p352,
+    at3p320,
+    at3p192,
+    at3p160,
+    at3p128,
+    at3p96,
+    at3p48,
+    at3_105
+};
 
 // ============================================================================
 // Authoring Data Structures

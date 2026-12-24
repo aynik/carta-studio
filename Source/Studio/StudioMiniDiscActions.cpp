@@ -520,6 +520,30 @@ void Studio::applyCommittedDiscIdentity(carta::NetMdDeviceStatus& dev, int track
             case carta::MdCodecMode::pcm:
                 row.codec = "PCM";
                 break;
+            case carta::MdCodecMode::at3p352:
+                row.codec = "A3+ 352";
+                break;
+            case carta::MdCodecMode::at3p320:
+                row.codec = "A3+ 320";
+                break;
+            case carta::MdCodecMode::at3p192:
+                row.codec = "A3+ 192";
+                break;
+            case carta::MdCodecMode::at3p160:
+                row.codec = "A3+ 160";
+                break;
+            case carta::MdCodecMode::at3p128:
+                row.codec = "A3+ 128";
+                break;
+            case carta::MdCodecMode::at3p96:
+                row.codec = "A3+ 96";
+                break;
+            case carta::MdCodecMode::at3p48:
+                row.codec = "A3+ 48";
+                break;
+            case carta::MdCodecMode::at3_105:
+                row.codec = "AT3 105";
+                break;
             }
             row.durationSeconds =
                 static_cast<int>(std::llround(static_cast<double>(trk.totalSamples()) /

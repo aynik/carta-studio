@@ -228,6 +228,9 @@ bool deleteHiMdTracks(const std::string& deviceId, const std::vector<int>& track
 bool wipeHiMdDisc(const std::string& deviceId, bool reformat, bool confirmHardware,
                   std::string& error);
 
+/** Maps a Hi-MD track encoding string and bitrate (kbps) to the matching `MdCodecMode`. */
+MdCodecMode codecFromHiMdTrack(const std::string& encoding, int bitrate) noexcept;
+
 /**
  * Returns true when `track` maps 1:1 to an unmodified, unsplit, un-reencoded on-disc Hi-MD
  * `TrackInfo` slot (exact full-region span and matching codec) that can be preserved in-place

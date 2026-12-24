@@ -2337,8 +2337,16 @@ function parseCodecSpec(spec) {
       return { codecInfo: generateCodecInfo('A3+', 376, 2, 44100), typeString: 'ATX ' };
     case 'at3p-352':
       return { codecInfo: generateCodecInfo('A3+', 2048, 2, 44100), typeString: 'ATX ' };
+    case 'at3p-320':
+      return { codecInfo: generateCodecInfo('A3+', 1864, 2, 44100), typeString: 'ATX ' };
     case 'at3p-192':
       return { codecInfo: generateCodecInfo('A3+', 1120, 2, 44100), typeString: 'ATX ' };
+    case 'at3p-160':
+      return { codecInfo: generateCodecInfo('A3+', 936, 2, 44100), typeString: 'ATX ' };
+    case 'at3p-128':
+      return { codecInfo: generateCodecInfo('A3+', 744, 2, 44100), typeString: 'ATX ' };
+    case 'at3p-96':
+      return { codecInfo: generateCodecInfo('A3+', 560, 2, 44100), typeString: 'ATX ' };
     case 'at3p-48':
       return { codecInfo: generateCodecInfo('A3+', 280, 2, 44100), typeString: 'ATX ' };
     case 'lp2':
@@ -2389,6 +2397,11 @@ export async function himdProbeDevice(deviceId) {
     const tracks = [];
     for (let i = 0; i < rawTracks.length; i++) {
       const tr = rawTracks[i];
+      let bitrate = tr.bitrate;
+      if (tr.encoding === 'A3+') {
+        if (bitrate === 321) bitrate = 320;
+        else if (bitrate === 161) bitrate = 160;
+      }
       tracks.push({
         index: tr.index,
         slot: himd.trackIndexToTrackSlot(tr.index),
@@ -2396,7 +2409,7 @@ export async function himdProbeDevice(deviceId) {
         artist: tr.artist,
         album: tr.album,
         encoding: tr.encoding,
-        bitrate: tr.bitrate,
+        bitrate,
         duration: tr.duration,
       });
     }

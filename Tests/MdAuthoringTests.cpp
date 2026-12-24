@@ -763,6 +763,40 @@ void testHiMdAuthoringAndSessionV27() {
               !carta::isCodecValidForMedium(carta::MdMedium::md74, carta::MdCodecMode::pcm),
           "Codec-vs-medium matrix enforces Hi-MD / Standard MD boundaries");
 
+    {
+        const carta::MdCodecMode extHiMd[] = {
+            carta::MdCodecMode::at3p352, carta::MdCodecMode::at3p320, carta::MdCodecMode::at3p192,
+            carta::MdCodecMode::at3p160, carta::MdCodecMode::at3p128, carta::MdCodecMode::at3p96,
+            carta::MdCodecMode::at3p48,  carta::MdCodecMode::at3_105,
+        };
+        for (const auto m : extHiMd) {
+            carta::MdCodecMode rt{};
+            const auto s = carta::mdCodecModeToString(m);
+            check(carta::isHiMdOnlyCodec(m) && !carta::isStandardMdOnlyCodec(m) &&
+                      carta::isCodecValidForMedium(carta::MdMedium::himd300, m) &&
+                      !carta::isCodecValidForMedium(carta::MdMedium::md80, m) &&
+                      carta::parseMdCodecMode(s, rt) && rt == m,
+                  "Extended Hi-MD codec roundtrip & medium rules for " + s);
+        }
+        constexpr std::int64_t kEstSamples = 44100 * 30;
+        const auto est = [&](carta::MdCodecMode m) {
+            return carta::estimateHiMdTrackBytes(m, kEstSamples);
+        };
+        check(est(carta::MdCodecMode::at3p48) < est(carta::MdCodecMode::hiLp) &&
+                  est(carta::MdCodecMode::hiLp) < est(carta::MdCodecMode::at3p96) &&
+                  est(carta::MdCodecMode::at3p96) < est(carta::MdCodecMode::at3p128) &&
+                  est(carta::MdCodecMode::at3p128) < est(carta::MdCodecMode::at3p160) &&
+                  est(carta::MdCodecMode::at3p160) < est(carta::MdCodecMode::at3p192) &&
+                  est(carta::MdCodecMode::at3p192) < est(carta::MdCodecMode::hiSp) &&
+                  est(carta::MdCodecMode::hiSp) < est(carta::MdCodecMode::at3p320) &&
+                  est(carta::MdCodecMode::at3p320) < est(carta::MdCodecMode::at3p352) &&
+                  est(carta::MdCodecMode::at3p352) < est(carta::MdCodecMode::pcm) &&
+                  est(carta::MdCodecMode::lp4) < est(carta::MdCodecMode::at3_105) &&
+                  est(carta::MdCodecMode::at3_105) < est(carta::MdCodecMode::lp2),
+              "estimateHiMdTrackBytes scales monotonically across all ATRAC3plus and ATRAC3 "
+              "bitrates");
+    }
+
     // 2. Authoring validation, estimation, physical planning, and UTOC rejection
     carta::MdDisc hiDisc;
     hiDisc.medium = carta::MdMedium::himd1gb;
