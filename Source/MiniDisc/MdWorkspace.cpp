@@ -755,6 +755,35 @@ MdWorkspace::MdWorkspace()
     // --- Tab 1 Right: Multi-Selection Inspector ---
     addChildComponent(multiHeaderLabel);
     multiHeaderLabel.setFont(juce::FontOptions(12.5f, juce::Font::bold));
+    addChildComponent(multiCodecLabel);
+    multiCodecLabel.setText("Codec", juce::dontSendNotification);
+    multiCodecLabel.setFont(juce::FontOptions(11.5f));
+    addChildComponent(multiCodecBox);
+    multiCodecBox.setTextWhenNothingSelected("Mixed");
+    multiCodecBox.setTooltip("Set encoding mode for all selected tracks");
+    multiCodecBox.onChange = [this] {
+        if (syncingControls) {
+            return;
+        }
+        commitPendingEdits();
+        const auto selected = selectedTrackIndices0();
+        if (selected.empty() || !onCommand) {
+            return;
+        }
+        const int selId = multiCodecBox.getSelectedId();
+        if (selId <= 0) {
+            return;
+        }
+        const juce::String modeStr =
+            selId == 1
+                ? "clear"
+                : juce::String(carta::mdCodecModeToString(carta::md_ui::menuIdToCodec(selId - 1)));
+        juce::StringArray cmd{"disc", "track", "codec-batch", modeStr};
+        for (const int idx : selected) {
+            cmd.add(juce::String(idx));
+        }
+        onCommand(cmd, revision);
+    };
     addChildComponent(multiGroupButton);
     multiGroupButton.onClick = [this] { promptCreateGroupForSelection(); };
     addChildComponent(multiUngroupButton);
@@ -900,6 +929,7 @@ MdWorkspace::MdWorkspace()
 
     addChildComponent(planList);
     planList.setRowHeight(22);
+    planList.setMultipleSelectionEnabled(true);
     planList.setColour(juce::ListBox::backgroundColourId, juce::Colours::transparentBlack);
     planList.dragReorderEnabled = true;
     planList.onRowReorder = [this](int fromRow, int insertBeforeRow) {
@@ -974,6 +1004,20 @@ void MdWorkspace::syncCodecDropdownsForMedium(bool isHiMd) {
         trackCodecBox.addItem("LP4", 5);
     }
 
+    multiCodecBox.clear(juce::dontSendNotification);
+    multiCodecBox.addItem("Default (Inherited)", 1);
+    if (isHiMd) {
+        for (const auto mode : carta::md_ui::hiMdCodecMenuOrder()) {
+            multiCodecBox.addItem(carta::md_ui::codecDropdownLabel(mode),
+                                  carta::md_ui::codecToMenuId(mode) + 1);
+        }
+    } else {
+        multiCodecBox.addItem("SP Stereo", 2);
+        multiCodecBox.addItem("SP Mono", 3);
+        multiCodecBox.addItem("LP2", 4);
+        multiCodecBox.addItem("LP4", 5);
+    }
+
     lastCodecMenuKind = desiredKind;
     syncingControls = prevSync;
 }
@@ -1035,12 +1079,13 @@ void MdWorkspace::setPlanViewMode(const juce::String& mode) {
     const auto next = (norm == "bank") ? juce::String("bank") : juce::String("playback");
     planViewMode = next;
     planList.dragReorderEnabled = (planViewMode == "playback");
+    planList.setMultipleSelectionEnabled(planViewMode == "playback");
     syncingControls = true;
     planList.updateContent();
     if (planViewMode == "playback") {
-        const auto selected = selectedTrackIndices0();
-        if (!selected.empty() && selected.front() < static_cast<int>(planRows.size())) {
-            planList.selectRow(selected.front(), false, true);
+        const auto curSel = trackList.getSelectedRows();
+        if (!curSel.isEmpty()) {
+            planList.setSelectedRows(curSel, juce::dontSendNotification);
         } else {
             planList.deselectAllRows();
         }
@@ -1067,6 +1112,16 @@ void MdWorkspace::update(const carta::Session& session, const carta::TimeSelecti
                          double playheadSec, juce::uint64 generation,
                          const juce::String& preferredTrackId) {
     const auto prevPrimaryId = preferredTrackId.isNotEmpty() ? preferredTrackId : primaryTrackId();
+    std::vector<juce::String> prevSelectedIds;
+    {
+        const auto prevSel = selectedTrackIndices0();
+        prevSelectedIds.reserve(prevSel.size());
+        for (const int idx : prevSel) {
+            if (idx >= 0 && idx < static_cast<int>(trackRows.size())) {
+                prevSelectedIds.push_back(trackRows[static_cast<std::size_t>(idx)].id);
+            }
+        }
+    }
 
     discState = session.mdDisc;
     timeSelection = selection;
@@ -1576,15 +1631,37 @@ void MdWorkspace::update(const carta::Session& session, const carta::TimeSelecti
     syncingControls = true;
     trackList.updateContent();
     planList.updateContent();
-    if (targetRow >= 0) {
-        trackList.selectRow(targetRow, false, true);
-        if (planViewMode == "playback") {
-            planList.selectRow(targetRow, false, true);
+    bool restoredMulti = false;
+    if (prevSelectedIds.size() > 1u &&
+        (preferredTrackId.isEmpty() ||
+         std::find(prevSelectedIds.begin(), prevSelectedIds.end(), preferredTrackId) !=
+             prevSelectedIds.end())) {
+        juce::SparseSet<int> restoredSel;
+        for (int i = 0; i < static_cast<int>(trackRows.size()); ++i) {
+            if (std::find(prevSelectedIds.begin(), prevSelectedIds.end(),
+                          trackRows[static_cast<std::size_t>(i)].id) != prevSelectedIds.end()) {
+                restoredSel.addRange({i, i + 1});
+            }
         }
-    } else {
-        trackList.deselectAllRows();
-        if (planViewMode == "playback") {
-            planList.deselectAllRows();
+        if (restoredSel.size() >= 2) {
+            trackList.setSelectedRows(restoredSel, juce::dontSendNotification);
+            if (planViewMode == "playback") {
+                planList.setSelectedRows(restoredSel, juce::dontSendNotification);
+            }
+            restoredMulti = true;
+        }
+    }
+    if (!restoredMulti) {
+        if (targetRow >= 0) {
+            trackList.selectRow(targetRow, false, true);
+            if (planViewMode == "playback") {
+                planList.selectRow(targetRow, false, true);
+            }
+        } else {
+            trackList.deselectAllRows();
+            if (planViewMode == "playback") {
+                planList.deselectAllRows();
+            }
         }
     }
     if (planViewMode == "bank" &&
@@ -2209,19 +2286,23 @@ void MdWorkspace::layoutRightInspector(juce::Rectangle<int> area) {
     emptyImportButton.setBounds(emptyBtns.removeFromLeft(108));
 
     auto multiArea = area;
-    multiHeaderLabel.setBounds(multiArea.removeFromTop(24));
-    multiArea.removeFromTop(8);
-    auto multiRow1 = multiArea.removeFromTop(24);
+    multiHeaderLabel.setBounds(multiArea.removeFromTop(20));
+    multiArea.removeFromTop(6);
+    auto multiCodecRow = multiArea.removeFromTop(22);
+    multiCodecLabel.setBounds(multiCodecRow.removeFromLeft(42));
+    multiCodecBox.setBounds(multiCodecRow);
+    multiArea.removeFromTop(5);
+    auto multiRow1 = multiArea.removeFromTop(22);
     multiGroupButton.setBounds(multiRow1.removeFromLeft(130));
     multiRow1.removeFromLeft(6);
     multiUngroupButton.setBounds(multiRow1.removeFromLeft(90));
-    multiArea.removeFromTop(6);
-    auto multiRow2 = multiArea.removeFromTop(24);
+    multiArea.removeFromTop(5);
+    auto multiRow2 = multiArea.removeFromTop(22);
     multiDuplicateButton.setBounds(multiRow2.removeFromLeft(130));
     multiRow2.removeFromLeft(6);
     multiRemoveButton.setBounds(multiRow2.removeFromLeft(110));
-    multiArea.removeFromTop(6);
-    auto multiRow3 = multiArea.removeFromTop(24);
+    multiArea.removeFromTop(5);
+    auto multiRow3 = multiArea.removeFromTop(22);
     multiMergeButton.setBounds(multiRow3.removeFromLeft(130));
     multiRow3.removeFromLeft(6);
     multiCopyButton.setBounds(multiRow3.removeFromLeft(110));
@@ -2382,6 +2463,8 @@ void MdWorkspace::updateTabVisibility() {
     detachAliasButton.setVisible(oneSelected);
 
     multiHeaderLabel.setVisible(multiSelected);
+    multiCodecLabel.setVisible(multiSelected);
+    multiCodecBox.setVisible(multiSelected);
     multiGroupButton.setVisible(multiSelected);
     multiUngroupButton.setVisible(multiSelected);
     multiDuplicateButton.setVisible(multiSelected);
@@ -2548,11 +2631,64 @@ void MdWorkspace::syncTrackInspectorFields() {
         audioSourceHeaderLabel.setText(poolLabel, juce::dontSendNotification);
         syncingControls = false;
     } else if (selected.size() > 1) {
+        syncingControls = true;
         multiHeaderLabel.setText(
             juce::String(static_cast<int>(selected.size())) + " tracks selected (Tracks " +
                 juce::String(selected.front() + 1) + juce::String::fromUTF8("\xe2\x80\x93") +
                 juce::String(selected.back() + 1) + ")",
             juce::dontSendNotification);
+        bool anyEditable = false;
+        bool hasBaseline = false;
+        int commonMenuId = 0;
+        bool mixed = false;
+        for (const int idx : selected) {
+            if (idx < 0 || idx >= static_cast<int>(discState.tracks.size())) {
+                continue;
+            }
+            const auto& tr = discState.tracks[static_cast<std::size_t>(idx)];
+            if (carta::mdTrackUsesOnDiscAudio(discState, tr)) {
+                continue;
+            }
+            anyEditable = true;
+            const int id =
+                tr.codecOverride ? (carta::md_ui::codecToMenuId(*tr.codecOverride) + 1) : 1;
+            if (!hasBaseline) {
+                commonMenuId = id;
+                hasBaseline = true;
+            } else if (id != commonMenuId) {
+                mixed = true;
+                break;
+            }
+        }
+        multiCodecBox.setEnabled(anyEditable);
+        multiCodecBox.setTooltip(
+            anyEditable
+                ? "Set encoding mode for all selected tracks (on-disc tracks remain unchanged)"
+                : "Encoding mode is fixed for existing on-disc audio");
+        if (!anyEditable) {
+            bool hasOnDiscBase = false;
+            int onDiscId = 0;
+            bool onDiscMixed = false;
+            for (const int idx : selected) {
+                if (idx < 0 || idx >= static_cast<int>(discState.tracks.size())) {
+                    continue;
+                }
+                const auto eff = carta::effectiveTrackCodec(
+                    discState, discState.tracks[static_cast<std::size_t>(idx)]);
+                const int id = carta::md_ui::codecToMenuId(eff) + 1;
+                if (!hasOnDiscBase) {
+                    onDiscId = id;
+                    hasOnDiscBase = true;
+                } else if (id != onDiscId) {
+                    onDiscMixed = true;
+                    break;
+                }
+            }
+            multiCodecBox.setSelectedId(onDiscMixed ? 0 : onDiscId, juce::dontSendNotification);
+        } else {
+            multiCodecBox.setSelectedId(mixed ? 0 : commonMenuId, juce::dontSendNotification);
+        }
+        syncingControls = false;
     }
 }
 
@@ -2612,8 +2748,9 @@ void MdWorkspace::handleTrackSelectionChanged(int lastRowSelected) {
     }
     syncingControls = true;
     if (planViewMode == "playback") {
-        if (lastRowSelected >= 0 && lastRowSelected < static_cast<int>(planRows.size())) {
-            planList.selectRow(lastRowSelected, false, true);
+        const auto sel = trackList.getSelectedRows();
+        if (!sel.isEmpty()) {
+            planList.setSelectedRows(sel, juce::dontSendNotification);
         } else {
             planList.deselectAllRows();
         }
@@ -2650,7 +2787,12 @@ void MdWorkspace::handlePlanSelectionChanged(int lastRowSelected) {
         return;
     }
     syncingControls = true;
-    trackList.selectRow(lastRowSelected, false, true);
+    const auto planSel = planList.getSelectedRows();
+    if (!planSel.isEmpty()) {
+        trackList.setSelectedRows(planSel, juce::dontSendNotification);
+    } else {
+        trackList.deselectAllRows();
+    }
     trackList.scrollToEnsureRowIsOnscreen(lastRowSelected);
     syncingControls = false;
     syncTrackInspectorFields();
@@ -2676,6 +2818,17 @@ void MdWorkspace::handlePlanClick(int row, const juce::MouseEvent& event) {
         } else {
             showPlanContextMenu(row);
         }
+        return;
+    }
+    if (planViewMode == "playback" && !event.mouseWasDraggedSinceMouseDown() &&
+        !event.mods.isShiftDown() && !event.mods.isCommandDown() && !event.mods.isCtrlDown() &&
+        !event.mods.isAltDown() && row >= 0 && row < static_cast<int>(planRows.size()) &&
+        event.x >= 34 && event.x <= 88) {
+        auto targets = selectedPlanTrackIndices0();
+        if (std::find(targets.begin(), targets.end(), row) == targets.end()) {
+            targets = {row};
+        }
+        showCodecPopupForRows(&planList, targets);
     }
 }
 
@@ -2715,6 +2868,17 @@ void MdWorkspace::handleTrackClick(int row, const juce::MouseEvent& event) {
             trackList.selectRow(row, false, true);
         }
         showTrackContextMenu(row);
+        return;
+    }
+    const int rowW = trackList.getVisibleContentWidth();
+    if (!event.mouseWasDraggedSinceMouseDown() && !event.mods.isShiftDown() &&
+        !event.mods.isCommandDown() && !event.mods.isCtrlDown() && !event.mods.isAltDown() &&
+        rowW > 180 && event.x >= rowW - 166 && event.x <= rowW - 110) {
+        auto targets = selectedTrackIndices0();
+        if (std::find(targets.begin(), targets.end(), row) == targets.end()) {
+            targets = {row};
+        }
+        showCodecPopupForRows(&trackList, targets);
     }
 }
 
@@ -3330,15 +3494,137 @@ void MdWorkspace::populateAudioBankSubmenu(juce::PopupMenu& menu, int baseId, in
     }
 }
 
+std::vector<int> MdWorkspace::selectedPlanTrackIndices0() const {
+    std::vector<int> out;
+    if (planViewMode != "playback") {
+        return out;
+    }
+    const auto set = planList.getSelectedRows();
+    for (int i = 0; i < set.size(); ++i) {
+        const int row = set[i];
+        if (row >= 0 && row < static_cast<int>(planRows.size())) {
+            out.push_back(row);
+        }
+    }
+    std::sort(out.begin(), out.end());
+    out.erase(std::unique(out.begin(), out.end()), out.end());
+    return out;
+}
+
+void MdWorkspace::populateSetCodecSubmenu(juce::PopupMenu& sub, int baseId,
+                                          const std::vector<int>& targetRows) const {
+    bool anyEditable = false;
+    bool hasBase = false;
+    int commonOffset = -1;
+    bool mixed = false;
+    for (const int idx : targetRows) {
+        if (idx < 0 || idx >= static_cast<int>(discState.tracks.size())) {
+            continue;
+        }
+        const auto& tr = discState.tracks[static_cast<std::size_t>(idx)];
+        if (carta::mdTrackUsesOnDiscAudio(discState, tr)) {
+            continue;
+        }
+        anyEditable = true;
+        const int off = tr.codecOverride ? carta::md_ui::codecToMenuId(*tr.codecOverride) : 0;
+        if (!hasBase) {
+            commonOffset = off;
+            hasBase = true;
+        } else if (off != commonOffset) {
+            mixed = true;
+        }
+    }
+    const bool enableItems = anyEditable;
+    sub.addItem(baseId,
+                "Default (" + carta::md_ui::codecDropdownLabel(discState.defaultCodec) + ")",
+                enableItems, enableItems && !mixed && commonOffset == 0);
+    sub.addSeparator();
+    if (carta::isHiMdMedium(discState.medium)) {
+        for (const auto mode : carta::md_ui::hiMdCodecMenuOrder()) {
+            const int off = carta::md_ui::codecToMenuId(mode);
+            sub.addItem(baseId + off, carta::md_ui::codecDropdownLabel(mode), enableItems,
+                        enableItems && !mixed && commonOffset == off);
+        }
+    } else {
+        const carta::MdCodecMode stdModes[] = {
+            carta::MdCodecMode::spStereo,
+            carta::MdCodecMode::spMono,
+            carta::MdCodecMode::lp2,
+            carta::MdCodecMode::lp4,
+        };
+        for (const auto mode : stdModes) {
+            const int off = carta::md_ui::codecToMenuId(mode);
+            sub.addItem(baseId + off, carta::md_ui::codecDropdownLabel(mode), enableItems,
+                        enableItems && !mixed && commonOffset == off);
+        }
+    }
+}
+
+void MdWorkspace::applyCodecChoiceToRows(int offsetId, const std::vector<int>& targetRows) {
+    if (targetRows.empty() || !onCommand || offsetId < 0) {
+        return;
+    }
+    const juce::String modeStr =
+        offsetId == 0
+            ? "clear"
+            : juce::String(carta::mdCodecModeToString(carta::md_ui::menuIdToCodec(offsetId)));
+    if (targetRows.size() == 1u) {
+        onCommand({"disc", "track", "flags", juce::String(targetRows.front()), modeStr, "keep",
+                   "keep", "keep", "keep"},
+                  revision);
+        return;
+    }
+    juce::StringArray cmd{"disc", "track", "codec-batch", modeStr};
+    for (const int idx : targetRows) {
+        cmd.add(juce::String(idx));
+    }
+    onCommand(cmd, revision);
+}
+
+void MdWorkspace::showCodecPopupForRows(juce::Component* target,
+                                        const std::vector<int>& targetRows) {
+    if (target == nullptr || targetRows.empty()) {
+        return;
+    }
+    juce::PopupMenu menu;
+    populateSetCodecSubmenu(menu, 3000, targetRows);
+    showStudioPopupMenu(menu, juce::PopupMenu::Options().withTargetComponent(target),
+                        [safe = juce::Component::SafePointer<MdWorkspace>(this),
+                         targets = targetRows](int choice) {
+                            if (safe == nullptr || choice < 3000 || choice >= 3100) {
+                                return;
+                            }
+                            safe->applyCodecChoiceToRows(choice - 3000, targets);
+                        });
+}
+
 void MdWorkspace::showTrackContextMenu(int row) {
     if (row < 0 || row >= static_cast<int>(trackRows.size())) {
         return;
+    }
+    auto codecTargets = selectedTrackIndices0();
+    if (std::find(codecTargets.begin(), codecTargets.end(), row) == codecTargets.end()) {
+        codecTargets = {row};
     }
     const bool isAliased = trackRows[static_cast<std::size_t>(row)].aliasRefCount > 1;
     juce::PopupMenu menu;
     menu.addItem(1, "Rename Track...");
     menu.addItem(2, "Edit Titles...");
     menu.addItem(3, "Edit Flags...");
+    {
+        juce::PopupMenu codecSub;
+        populateSetCodecSubmenu(codecSub, 3000, codecTargets);
+        bool anyEditable = false;
+        for (const int idx : codecTargets) {
+            if (idx >= 0 && idx < static_cast<int>(discState.tracks.size()) &&
+                !carta::mdTrackUsesOnDiscAudio(discState,
+                                               discState.tracks[static_cast<std::size_t>(idx)])) {
+                anyEditable = true;
+                break;
+            }
+        }
+        menu.addSubMenu("Set Codec", codecSub, anyEditable);
+    }
     menu.addSeparator();
     menu.addItem(6, "Preview Track");
     menu.addItem(7, "Preview from Here");
@@ -3364,9 +3650,13 @@ void MdWorkspace::showTrackContextMenu(int row) {
 
     showStudioPopupMenu(
         menu, juce::PopupMenu::Options().withTargetComponent(&trackList),
-        [safe = juce::Component::SafePointer<MdWorkspace>(this), row](int choice) {
+        [safe = juce::Component::SafePointer<MdWorkspace>(this), row, codecTargets](int choice) {
             if (safe == nullptr || choice <= 0 || row < 0 ||
                 row >= static_cast<int>(safe->trackRows.size())) {
+                return;
+            }
+            if (choice >= 3000 && choice < 3100) {
+                safe->applyCodecChoiceToRows(choice - 3000, codecTargets);
                 return;
             }
             if (choice >= 2000 && safe->onCommand) {
@@ -3459,8 +3749,26 @@ void MdWorkspace::showPlanContextMenu(int row) {
     if (row < 0 || row >= static_cast<int>(planRows.size())) {
         return;
     }
+    auto codecTargets = selectedPlanTrackIndices0();
+    if (std::find(codecTargets.begin(), codecTargets.end(), row) == codecTargets.end()) {
+        codecTargets = {row};
+    }
     juce::PopupMenu menu;
     menu.addItem(1, "Edit in Play Order");
+    {
+        juce::PopupMenu codecSub;
+        populateSetCodecSubmenu(codecSub, 3000, codecTargets);
+        bool anyEditable = false;
+        for (const int idx : codecTargets) {
+            if (idx >= 0 && idx < static_cast<int>(discState.tracks.size()) &&
+                !carta::mdTrackUsesOnDiscAudio(discState,
+                                               discState.tracks[static_cast<std::size_t>(idx)])) {
+                anyEditable = true;
+                break;
+            }
+        }
+        menu.addSubMenu("Set Codec", codecSub, anyEditable);
+    }
     menu.addItem(2, "Insert Alias");
     menu.addItem(3, "Move to Position...", planRows.size() > 1);
     menu.addSeparator();
@@ -3468,9 +3776,13 @@ void MdWorkspace::showPlanContextMenu(int row) {
     menu.addItem(5, "Show in Audio Bank", !audioBankRows.empty());
     showStudioPopupMenu(
         menu, juce::PopupMenu::Options().withTargetComponent(&planList),
-        [safe = juce::Component::SafePointer<MdWorkspace>(this), row](int choice) {
+        [safe = juce::Component::SafePointer<MdWorkspace>(this), row, codecTargets](int choice) {
             if (safe == nullptr || choice <= 0 || row < 0 ||
                 row >= static_cast<int>(safe->planRows.size())) {
+                return;
+            }
+            if (choice >= 3000 && choice < 3100) {
+                safe->applyCodecChoiceToRows(choice - 3000, codecTargets);
                 return;
             }
             if (choice == 1) {
@@ -3988,6 +4300,9 @@ juce::String MdWorkspace::tooltipForTrackRow(int row) const {
         tip += juce::String::fromUTF8(" \xc2\xb7 Forced gapped break before track");
     }
     tip += juce::String::fromUTF8(" \xc2\xb7 Double-click to edit title in place");
+    if (!tr.onDisc) {
+        tip += juce::String::fromUTF8(" \xc2\xb7 Click codec badge or right-click to change bitrate");
+    }
     return tip;
 }
 
@@ -4681,6 +4996,9 @@ juce::String MdWorkspace::tooltipForPlanRow(int row) const {
     if (pr.spanRefCount > 1) {
         tip += juce::String::fromUTF8(" \xc2\xb7 Shared across ") +
                juce::String(pr.spanRefCount) + " part references";
+    }
+    if (!pr.onDisc) {
+        tip += juce::String::fromUTF8(" \xc2\xb7 Click codec badge or right-click to change bitrate");
     }
     return tip;
 }

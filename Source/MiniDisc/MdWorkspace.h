@@ -621,7 +621,12 @@ class MdWorkspace final : public juce::Component, public juce::TooltipClient {
     bool selectedRecordDeviceIsHiMd() const noexcept;
     int selectedDeviceTrackIndex0() const noexcept;
     std::vector<int> selectedTrackIndices0() const;
+    std::vector<int> selectedPlanTrackIndices0() const;
     int singleSelectedTrackIndex() const;
+    void populateSetCodecSubmenu(juce::PopupMenu& menu, int baseId,
+                                 const std::vector<int>& targetRows) const;
+    void applyCodecChoiceToRows(int offsetId, const std::vector<int>& targetRows);
+    void showCodecPopupForRows(juce::Component* target, const std::vector<int>& targetRows);
     juce::String primaryTrackId() const;
     void selectTrackById(const juce::String& trackId, bool scrollToRow = true);
     void focusTrackRename();
@@ -800,6 +805,8 @@ class MdWorkspace final : public juce::Component, public juce::TooltipClient {
 
     // Right pane: Multi-selection inspector
     juce::Label multiHeaderLabel;
+    juce::Label multiCodecLabel;
+    juce::ComboBox multiCodecBox;
     juce::TextButton multiGroupButton{"Group Selected..."};
     juce::TextButton multiUngroupButton{"Ungroup"};
     juce::TextButton multiDuplicateButton{"Alias Selected"};

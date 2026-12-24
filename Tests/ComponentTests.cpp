@@ -566,24 +566,65 @@ struct StudioComponentTests {
                   dock.trackGroupButton.isVisible() && dock.audioSourceHeaderLabel.isVisible() &&
                   dock.seekAudioButton.isVisible() && dock.setAudioSelButton.isVisible() &&
                   dock.detachAliasButton.isVisible() && !dock.emptyTitleLabel.isVisible() &&
-                  !dock.multiHeaderLabel.isVisible(),
+                  !dock.multiHeaderLabel.isVisible() && !dock.multiCodecBox.isVisible(),
               "Single selected Play Order track shows inspector Audio Source card and hides "
               "empty/multi views");
 
         juce::SparseSet<int> multiRows;
         multiRows.addRange({0, 2});
         dock.trackList.setSelectedRows(multiRows);
-        check(dock.multiHeaderLabel.isVisible() && dock.multiGroupButton.isVisible() &&
+        check(dock.multiHeaderLabel.isVisible() && dock.multiCodecLabel.isVisible() &&
+                  dock.multiCodecBox.isVisible() && dock.multiGroupButton.isVisible() &&
                   dock.multiUngroupButton.isVisible() && dock.multiMergeButton.isVisible() &&
                   dock.multiDuplicateButton.isVisible() && dock.multiRemoveButton.isVisible() &&
                   dock.multiCopyButton.isVisible() && !dock.trackTitleEditor.isVisible(),
-              "Multi-selecting MD tracks switches right inspector to bulk/group/merge/copy panel");
+              "Multi-selecting MD tracks switches right inspector to bulk/codec/group/merge/copy "
+              "panel");
         check(
-            !rectsOverlap({dock.multiGroupButton.getBounds(), dock.multiUngroupButton.getBounds(),
-                           dock.multiMergeButton.getBounds(), dock.multiDuplicateButton.getBounds(),
-                           dock.multiRemoveButton.getBounds(), dock.multiCopyButton.getBounds()}) &&
-                rectsInsideBounds({dock.multiCopyButton.getBounds()}, dock.rightCardBounds),
-            "Multi-select inspector buttons including Copy Selected do not overlap or clip");
+            !rectsOverlap({dock.multiHeaderLabel.getBounds(), dock.multiCodecLabel.getBounds(),
+                           dock.multiCodecBox.getBounds(), dock.multiGroupButton.getBounds(),
+                           dock.multiUngroupButton.getBounds(), dock.multiMergeButton.getBounds(),
+                           dock.multiDuplicateButton.getBounds(), dock.multiRemoveButton.getBounds(),
+                           dock.multiCopyButton.getBounds()}) &&
+                rectsInsideBounds({dock.multiCodecLabel.getBounds(),
+                                   dock.multiCodecBox.getBounds(),
+                                   dock.multiCopyButton.getBounds()},
+                                  dock.rightCardBounds),
+            "Multi-select inspector buttons including Codec and Copy Selected do not overlap or "
+            "clip");
+        // Verify Mixed codec indicator when selected tracks differ (t1=lp4, t2=lp2), then atomic
+        // codec-batch to sp-mono with single undo/redo.
+        check(static_cast<bool>(md.ipcCommand(
+                  {"disc", "track", "flags", "0", "lp4", "keep", "keep", "keep", "keep"})["ok"]),
+              "Set track 0 to LP4 (track 1 is LP2) for multi-select Mixed indicator check");
+        md.refreshDiscWorkspace(true);
+        check(dock.selectedTrackIndices0().size() == 2u &&
+                  dock.multiCodecBox.getSelectedId() == 0,
+              "Multi-selection is preserved across refresh and multiCodecBox displays Mixed "
+              "(id=0) when selected tracks differ");
+        check(static_cast<bool>(
+                  md.ipcCommand({"disc", "track", "codec-batch", "sp-mono", "0", "1"})["ok"]) &&
+                  md.session.mdDisc.tracks[0].codecOverride == carta::MdCodecMode::spMono &&
+                  md.session.mdDisc.tracks[1].codecOverride == carta::MdCodecMode::spMono,
+              "IPC disc track codec-batch updates multiple tracks atomically");
+        md.refreshDiscWorkspace(true);
+        check(dock.selectedTrackIndices0().size() == 2u &&
+                  dock.multiCodecBox.getSelectedId() ==
+                      carta::md_ui::codecToMenuId(carta::MdCodecMode::spMono) + 1,
+              "Multi-selection stays intact after codec-batch and multiCodecBox updates to "
+              "SP Mono");
+        md.restoreHistory(false);
+        check(md.session.mdDisc.tracks[0].codecOverride == carta::MdCodecMode::lp4 &&
+                  md.session.mdDisc.tracks[1].codecOverride == carta::MdCodecMode::lp2,
+              "Single undo reverts codec-batch cleanly");
+        md.restoreHistory(true);
+        check(md.session.mdDisc.tracks[0].codecOverride == carta::MdCodecMode::spMono &&
+                  md.session.mdDisc.tracks[1].codecOverride == carta::MdCodecMode::spMono,
+              "Redo reapplies codec-batch cleanly");
+        check(static_cast<bool>(
+                  md.ipcCommand({"disc", "track", "codec-batch", "clear", "0", "1"})["ok"]),
+              "Clear multi-track codec overrides after batch test");
+        md.refreshDiscWorkspace(true);
         dock.selectTrackById("md-t1", true);
 
         check(dock.recordTabButton.getButtonText() == "Device & Record",
@@ -734,6 +775,9 @@ struct StudioComponentTests {
                       ldDock.audioSourceHeaderLabel.isVisible(),
                   "Loaded on-disc trackRows report onDisc/sharedRefs and fragmented 2-part track "
                   "displays fragment count + hop text cleanly");
+            check(!static_cast<bool>(loadedStudio.ipcCommand(
+                      {"disc", "track", "codec-batch", "lp2", "0", "1"})["ok"]),
+                  "IPC disc track codec-batch rejects changing codec on on-disc tracks");
             check(static_cast<bool>(
                       loadedStudio.ipcCommand({"disc", "track", "remove", "2"})["ok"]),
                   "Remove Disc T3 to orphan on-disc region od-1");
@@ -1003,11 +1047,24 @@ struct StudioComponentTests {
                 const auto bytes192 = dock.hiMdUsedBytes;
                 check(bytes352 > bytesHiSp && bytes192 < bytesHiSp,
                       "Estimated Hi-MD byte budget tracks at3p-352 > Hi-SP > at3p-192");
-                check(static_cast<bool>(md.ipcCommand(
-                          {"disc", "track", "flags", "0", "clear", "keep", "keep", "keep",
-                           "keep"})["ok"]),
+                check(static_cast<bool>(
+                          md.ipcCommand({"disc", "track", "flags", "0", "clear", "keep", "keep",
+                                         "keep", "keep"})["ok"]),
                       "Restore track 0 codec override to default");
                 md.refreshDiscWorkspace(true);
+                if (md.session.mdDisc.tracks.size() >= 2u) {
+                    const auto baseHiMdBytes = dock.hiMdUsedBytes;
+                    check(static_cast<bool>(md.ipcCommand(
+                              {"disc", "track", "codec-batch", "at3p-352", "0", "1"})["ok"]),
+                          "IPC disc track codec-batch updates Hi-MD tracks to at3p-352");
+                    md.refreshDiscWorkspace(true);
+                    check(dock.hiMdUsedBytes > baseHiMdBytes,
+                          "Hi-MD byte budget increases after codec-batch to at3p-352");
+                    check(static_cast<bool>(md.ipcCommand(
+                              {"disc", "track", "codec-batch", "clear", "0", "1"})["ok"]),
+                          "Restore Hi-MD tracks after codec-batch budget check");
+                    md.refreshDiscWorkspace(true);
+                }
                 check(static_cast<bool>(md.ipcCommand(
                           {"disc", "track", "metadata", "0", "Studio Artist", "Studio Album"})["ok"]) &&
                           md.session.mdDisc.tracks[0].artist == "Studio Artist" &&

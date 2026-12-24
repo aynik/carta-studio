@@ -897,6 +897,72 @@ struct Studio::IpcRouter {
             actionLabel = "Update MD track flags";
             return carta::validateMdDisc(d, mdErr) || fail(mdErr);
         }
+        if (args[2] == "codec-batch" && args.size() >= 5) {
+            const auto codecTok = args[3].trim();
+            bool clearCodec = false;
+            carta::MdCodecMode targetMode = d.defaultCodec;
+            if (codecTok == "clear" || codecTok == "default") {
+                clearCodec = true;
+            } else if (!carta::parseMdCodecMode(codecTok.toStdString(), targetMode)) {
+                return fail("Track codec must be sp-stereo, sp-mono, lp2, at3-105, lp4, hi-sp, "
+                            "hi-lp, at3p-352/320/192/160/128/96/48, pcm, or clear.");
+            }
+            if (!clearCodec && !carta::isCodecValidForMedium(d.medium, targetMode)) {
+                return fail("Codec '" + codecTok.toStdString() +
+                            "' is not valid for the selected medium.");
+            }
+
+            std::vector<std::size_t> targetIndices;
+            std::set<std::size_t> seenIdx;
+            for (int ai = 4; ai < args.size(); ++ai) {
+                juce::int64 idx = 0;
+                if (parseNonNegativeIpcInt(args[ai], idx) &&
+                    idx < static_cast<juce::int64>(d.tracks.size())) {
+                    const auto uIdx = static_cast<std::size_t>(idx);
+                    if (seenIdx.insert(uIdx).second) {
+                        targetIndices.push_back(uIdx);
+                    }
+                }
+            }
+            if (targetIndices.empty()) {
+                return fail("No valid MD track indices provided.");
+            }
+
+            bool anyOnDisc = false;
+            bool anyEditable = false;
+            bool anyOnDiscMismatch = false;
+            bool changed = false;
+            for (const auto uIdx : targetIndices) {
+                auto& tr = d.tracks[uIdx];
+                if (carta::mdTrackUsesOnDiscAudio(d, tr)) {
+                    anyOnDisc = true;
+                    const auto curEff = carta::effectiveTrackCodec(d, tr);
+                    const auto reqEff = clearCodec ? d.defaultCodec : targetMode;
+                    if (reqEff != curEff) {
+                        anyOnDiscMismatch = true;
+                    }
+                    continue;
+                }
+                anyEditable = true;
+                const std::optional<carta::MdCodecMode> desired =
+                    clearCodec ? std::nullopt : std::optional<carta::MdCodecMode>(targetMode);
+                if (tr.codecOverride != desired) {
+                    tr.codecOverride = desired;
+                    carta::syncAliasedMdTracks(d, static_cast<int>(uIdx));
+                    changed = true;
+                }
+            }
+            if (!anyEditable && anyOnDisc && anyOnDiscMismatch) {
+                return fail(
+                    "Cannot change encoding codec of an on-disc track without re-encoding.");
+            }
+            if (!changed) {
+                return fail("Selected MD track codecs are unchanged.");
+            }
+            preferredTrackId = juce::String::fromUTF8(d.tracks[targetIndices.front()].id.c_str());
+            actionLabel = "Set MiniDisc track codec";
+            return carta::validateMdDisc(d, mdErr) || fail(mdErr);
+        }
         if (args[2] == "gap" && args.size() == 5) {
             juce::int64 idx = 0;
             if (!parseNonNegativeIpcInt(args[3], idx) ||
