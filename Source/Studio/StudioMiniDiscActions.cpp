@@ -26,8 +26,42 @@
 #include "IO/DiagnosticLog.h"
 #include "MiniDisc/NativeCodecs.h"
 
+#include <chrono>
 #include <map>
 #include <set>
+#include <thread>
+
+namespace {
+
+bool probeHiMdAfterMutation(const std::string& devId, const std::string& opName,
+                            carta::HiMdDeviceStatus& outStatus, std::string& outErr) {
+    if (opName == "record" || opName == "write-index") {
+        carta::setHiMdProgress(opName, "Refreshing Hi-MD disc status...", 0.99);
+    }
+    const bool isMock = carta::isHiMdMockDeviceId(devId);
+    static constexpr int kRetryDelaysMs[] = {500, 1000, 1500};
+    constexpr int kMaxAttempts = 1 + static_cast<int>(sizeof(kRetryDelaysMs) / sizeof(kRetryDelaysMs[0]));
+    for (int attempt = 0; attempt < kMaxAttempts; ++attempt) {
+        outErr.clear();
+        if (carta::probeHiMdDevice(devId, outStatus, outErr)) {
+            return true;
+        }
+        if (!isMock) {
+            carta::logDiagnostic("himd-ui", opName + " post-op probe attempt " +
+                                                std::to_string(attempt + 1) +
+                                                " failed: " + outErr);
+        }
+        if (attempt + 1 < kMaxAttempts) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(kRetryDelaysMs[attempt]));
+        }
+    }
+    if (!isMock) {
+        carta::logDiagnostic("himd-ui", opName + " post-op probe failed after retries: " + outErr);
+    }
+    return false;
+}
+
+} // namespace
 
 // ============================================================================
 // Track Focus & UTOC Title / Flag Editing
@@ -1418,6 +1452,10 @@ void Studio::startNetMdRecordJob(carta::Session&& snapshotIn, const std::string&
                            " physical segment(s) -> " + juce::String(rec.logicalTracks) +
                            " UTOC track(s). Eject & re-insert disc for player display to refresh.";
             }
+            if (showAlerts && !rec.needsReloadToFinishUpload) {
+                alertTitle = "MiniDisc Recording Complete";
+                alertBody = uiStatus;
+            }
             return true;
         });
 }
@@ -1911,7 +1949,7 @@ void Studio::startHiMdRecordJob(carta::Session&& snapshotIn, const std::string& 
 
             carta::HiMdDeviceStatus refreshed{};
             std::string probeErr;
-            if (carta::probeHiMdDevice(devId, refreshed, probeErr)) {
+            if (probeHiMdAfterMutation(devId, "record", refreshed, probeErr)) {
                 afterStatus = refreshed;
             }
 
@@ -1947,6 +1985,14 @@ void Studio::startHiMdRecordJob(carta::Session&& snapshotIn, const std::string& 
                 uiStatus = "Recorded " + juce::String(rec.uploadedTracks) + " track(s) (" + mbStr +
                            " MB) to Hi-MD.";
             }
+            if (showAlerts) {
+                alertTitle = "Hi-MD Recording Complete";
+                alertBody = uiStatus;
+                if (!afterStatus.has_value()) {
+                    alertBody += "\n\nCould not automatically refresh the disc view — click "
+                                 "Refresh to reload the recorded tracks.";
+                }
+            }
             return true;
         });
 }
@@ -1970,7 +2016,7 @@ void Studio::startHiMdWriteIndexJob(const carta::Session& snapshot, const std::s
 
             carta::HiMdDeviceStatus refreshed{};
             std::string probeErr;
-            if (carta::probeHiMdDevice(devId, refreshed, probeErr)) {
+            if (probeHiMdAfterMutation(devId, "write-index", refreshed, probeErr)) {
                 afterStatus = refreshed;
             }
 
@@ -2053,7 +2099,7 @@ void Studio::startHiMdRenameDiscJob(const std::string& devId, const std::string&
             }
             carta::HiMdDeviceStatus refreshed{};
             std::string probeErr;
-            if (carta::probeHiMdDevice(devId, refreshed, probeErr)) {
+            if (probeHiMdAfterMutation(devId, "rename-disc", refreshed, probeErr)) {
                 afterStatus = refreshed;
             }
             auto* o = new juce::DynamicObject();
@@ -2087,7 +2133,7 @@ void Studio::startHiMdRenameTrackJob(const std::string& devId, int trackIndex, b
             }
             carta::HiMdDeviceStatus refreshed{};
             std::string probeErr;
-            if (carta::probeHiMdDevice(devId, refreshed, probeErr)) {
+            if (probeHiMdAfterMutation(devId, "rename-track", refreshed, probeErr)) {
                 afterStatus = refreshed;
             }
             auto* o = new juce::DynamicObject();
@@ -2116,7 +2162,7 @@ void Studio::startHiMdMoveTrackJob(const std::string& devId, int fromIndex, int 
             }
             carta::HiMdDeviceStatus refreshed{};
             std::string probeErr;
-            if (carta::probeHiMdDevice(devId, refreshed, probeErr)) {
+            if (probeHiMdAfterMutation(devId, "move-track", refreshed, probeErr)) {
                 afterStatus = refreshed;
             }
             auto* o = new juce::DynamicObject();
@@ -2147,7 +2193,7 @@ void Studio::startHiMdSetGroupsJob(const std::string& devId, std::vector<carta::
             }
             carta::HiMdDeviceStatus refreshed{};
             std::string probeErr;
-            if (carta::probeHiMdDevice(devId, refreshed, probeErr)) {
+            if (probeHiMdAfterMutation(devId, "set-groups", refreshed, probeErr)) {
                 afterStatus = refreshed;
             }
             auto* o = new juce::DynamicObject();
@@ -2177,7 +2223,7 @@ void Studio::startHiMdDeleteTracksJob(const std::string& devId, std::vector<int>
             }
             carta::HiMdDeviceStatus refreshed{};
             std::string probeErr;
-            if (carta::probeHiMdDevice(devId, refreshed, probeErr)) {
+            if (probeHiMdAfterMutation(devId, "delete-tracks", refreshed, probeErr)) {
                 afterStatus = refreshed;
             }
             auto* o = new juce::DynamicObject();
@@ -2207,7 +2253,7 @@ void Studio::startHiMdWipeJob(const std::string& devId, bool reformat, bool conf
             }
             carta::HiMdDeviceStatus refreshed{};
             std::string probeErr;
-            if (carta::probeHiMdDevice(devId, refreshed, probeErr)) {
+            if (probeHiMdAfterMutation(devId, "wipe", refreshed, probeErr)) {
                 afterStatus = refreshed;
             }
             auto* o = new juce::DynamicObject();
@@ -2262,8 +2308,11 @@ void Studio::pollHiMdJobProgress() {
             }
         } else if (lastOk && afterStatus.has_value() &&
                    (lastOp == "record" || lastOp == "write-index")) {
-            const juce::ScopedLock guard(lock);
-            carta::syncHiMdLoadedDiscAfterCommit(session, *afterStatus);
+            {
+                const juce::ScopedLock guard(lock);
+                carta::syncHiMdLoadedDiscAfterCommit(session, *afterStatus);
+            }
+            refreshDiscWorkspace(true);
         }
         if (uiStatus.isNotEmpty()) {
             status.setText(uiStatus, juce::dontSendNotification);

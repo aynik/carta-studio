@@ -1688,6 +1688,15 @@ struct StudioComponentTests {
                           static_cast<bool>(recDone["result"]["ok"]) &&
                           recDone["result"]["operation"].toString() == "record",
                       "Async himd record completes successfully");
+                check(studio.cachedHiMdStatus.has_value() &&
+                          studio.cachedHiMdStatus->trackCount == expectedTracks &&
+                          static_cast<int>(studio.cachedHiMdStatus->tracks.size()) ==
+                              expectedTracks &&
+                          studio.session.mdDisc.loadedDisc.active &&
+                          studio.discWorkspace.deviceTrackList.getListBoxModel()->getNumRows() ==
+                              expectedTracks,
+                      "Hi-MD record auto-refreshes cached status, loadedDisc state, and Device & "
+                      "Record track list");
 
                 const auto probeAfterRec = studio.ipcCommand({"himd", "probe", "mock:mz-rh1"});
                 check(static_cast<bool>(probeAfterRec["ok"]) &&
